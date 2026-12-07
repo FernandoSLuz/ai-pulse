@@ -120,4 +120,4 @@ docs/              Documentation
 
 ## License
 
-Personal project — not yet licensed for redistribution.
+MIT. See [LICENSE](LICENSE).
