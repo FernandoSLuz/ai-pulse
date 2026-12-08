@@ -118,6 +118,10 @@ docs/              Documentation
 .github/workflows/ CI and native installer/release pipelines for Windows, macOS, and Linux
 ```
 
+## How this was built
+
+This project was built with AI coding agents (Claude Code and Cursor). Commits written with an agent carry a `Co-authored-by` trailer, and `AGENTS.md` and `CLAUDE.md` hold the instructions the agents follow.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
