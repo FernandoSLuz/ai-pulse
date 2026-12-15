@@ -7,8 +7,7 @@
   <link rel="icon" type="image/png" href="favicon.png" />
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" id="theme-css" href="/theme.css" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="library.css" />
 </head>
 <body>
   <div id="app">
@@ -37,8 +36,9 @@
         <nav class="main-nav" id="main-nav">
           <button class="nav-item active" data-view="overview" type="button"><span class="nav-icon">⌂</span><span>Overview</span><small>Today at a glance</small></button>
           <button class="nav-item" data-view="news" type="button"><span class="nav-icon">◉</span><span>News</span><small>Signals and picks</small></button>
-          <button class="nav-item" data-view="videos" type="button"><span class="nav-icon">▶</span><span>Videos</span><small>Creators and labs</small></button>
-          <button class="nav-item" data-view="benchmarks" type="button"><span class="nav-icon">↗</span><span>Benchmarks</span><small>Compare models</small></button>
+          <button class="nav-item" data-view="videos" type="button"><span class="nav-icon">▶</span><span>Creators</span><small>Posts and videos</small></button>
+          <button class="nav-item" data-view="benchmarks" type="button"><span class="nav-icon">↗</span><span class="full-label">Benchmarks</span><span class="short-label">Models</span><small>Compare models</small></button>
+          <button class="nav-item" data-view="sources" type="button"><span class="nav-icon">☷</span><span>Sources</span><small>Follow and configure</small></button>
         </nav>
         <div class="sidebar-footer">
           <button class="sidebar-link" type="button" id="sidebar-stack">▣ <span>My Stack</span></button>
@@ -48,26 +48,79 @@
       <main class="dashboard-main">
         <div class="view-heading" id="view-heading">
           <div><h2 id="view-title">Overview</h2><p id="view-description" class="muted">A calm read of what changed and what deserves your attention.</p></div>
-          <span class="live-pill" id="connection-status"><i></i> Connecting…</span>
+          <span class="live-pill" id="connection-status" role="status"><i></i> Connecting…</span>
         </div>
 
+    <div class="source-bar device-bar" id="device-bar" data-section="overview" hidden>
+      <p class="muted">Refresh public feeds and benchmarks on this device. Data usage varies. Automatic refresh is optional under Sources.</p>
+      <button type="button" id="device-refresh" class="btn btn-primary">Refresh all</button>
+    </div>
     <section id="briefing" class="briefing-card briefing-compact" data-section="overview"></section>
     <section id="role-gap-banner" class="role-gap-banner hidden" aria-live="polite" data-section="overview"></section>
 
     <section class="panel video-management" data-section="videos">
       <div class="panel-header">
         <div class="segmented" role="group" aria-label="Video source"><button type="button" class="segment active" data-video-kind="creator" aria-pressed="true">Creators</button><button type="button" class="segment" data-video-kind="company" aria-pressed="false">Companies</button></div>
-        <div class="panel-actions"><button type="button" class="btn btn-ghost" id="manage-video-channels" aria-expanded="false">Manage channels</button><button type="button" class="btn btn-primary" id="add-video-channel">+ Add channel</button></div>
+        <div class="panel-actions">
+          <button type="button" id="refresh-videos" class="btn btn-ghost">Refresh</button>
+          <button type="button" class="btn btn-primary" id="manage-creators">+ Follow</button>
+        </div>
       </div>
-      <form id="video-channel-form" class="channel-add-form hidden" novalidate>
-        <label for="video-channel-input">YouTube channel</label><input id="video-channel-input" type="text" placeholder="Username, @handle or channel link" maxlength="2048" autocomplete="off" required />
-        <label for="video-channel-kind">Show in</label><select id="video-channel-kind"><option value="creator">Creators</option><option value="company">Companies</option></select>
-        <button type="submit" class="btn btn-primary">Add channel</button><button type="button" class="btn btn-ghost" id="cancel-video-channel">Cancel</button>
-        <span class="form-error" id="video-channel-error" role="alert"></span>
-      </form>
-      <p id="video-channel-status" class="muted panel-sub" role="status">Add channels without a YouTube API key.</p>
-      <div id="video-channel-manager" class="hidden"><div id="video-channel-list" class="video-channel-list"></div><div id="video-channel-pager" class="pager"></div></div>
+      <div class="news-tools">
+        <label><span class="sr-only">Search creators or posts</span><input type="search" id="creator-search" placeholder="Search channels and posts…" maxlength="160" /></label>
+        <label><span class="sr-only">Network</span><select id="creator-network"><option value="">All networks</option></select></label>
+      </div>
+      <p id="creator-health" class="muted" role="status"></p>
+
     </section>
+
+    <section class="panel library-panel" data-section="sources" aria-label="Manage sources">
+      <div class="library-nav" id="library-nav" role="group" aria-label="Source settings">
+        <button class="segment" type="button" data-library="following">Following</button>
+        <button class="segment" type="button" data-library="discover">Discover</button>
+        <button class="segment" type="button" data-library="feeds">News feeds</button>
+        <button class="segment" type="button" data-library="labs">Frontier labs</button>
+        <button class="segment" type="button" data-library="local">Local AI</button>
+        <button class="segment" type="button" data-library="transfer">Move links</button>
+      </div>
+      <div id="library-auto" class="source-bar"></div>
+      <p id="library-alert" class="source-warning" role="alert"></p>
+      <form class="follow-form" id="follow-form">
+        <h3>Add a creator, lab or post</h3>
+        <label class="wide">Profile or post URL, or @handle
+          <input required maxlength="512" type="text" name="input" id="profile-input" placeholder="@handle or https://…" autocomplete="off" autocapitalize="none" spellcheck="false" />
+        </label>
+        <label>Network for @handles<select id="profile-network" name="network"></select></label>
+        <label>Collection<select id="profile-kind" name="kind"><option value="creator">Creators</option><option value="company">Companies</option></select></label>
+        <label>Display name<input name="label" maxlength="80" placeholder="Optional" /></label>
+        <p class="muted wide" id="profile-help"></p>
+        <div class="inline-actions wide">
+          <button type="submit" class="btn btn-ghost" value="test">Test</button>
+          <button type="submit" class="btn btn-primary" value="add" id="follow-submit">Follow</button>
+          <button type="submit" class="btn btn-ghost" value="link" id="link-submit">Save link only</button>
+        </div>
+      </form>
+      <section id="link-transfer" class="follow-form" hidden>
+        <h3>Move links between devices</h3>
+        <p class="wide muted">Show the enabled links to copy them yourself. This list may reveal your interests. It stays on this device until you share it.</p>
+        <label class="wide">Paste a list or one HTTPS URL per line
+          <textarea id="link-list" rows="6" maxlength="48000" spellcheck="false" autocomplete="off" autocapitalize="none"></textarea>
+        </label>
+        <p class="wide muted">New items are saved as bookmarks. No automatic subscriptions. Connect a public feed from Following when available. Existing entries stay unchanged.</p>
+        <div class="inline-actions wide">
+          <button class="btn btn-ghost" id="show-links" type="button">Show my links</button>
+          <button class="btn btn-ghost" id="review-links" type="button">Review list</button>
+          <button class="btn btn-primary" id="add-links" type="button" disabled>Save bookmarks</button>
+        </div>
+      </section>
+      <div id="source-status" role="status" aria-live="polite"></div>
+      <div id="source-list"></div>
+    </section>
+    <dialog id="media-player" aria-labelledby="player-title">
+      <div class="panel-header"><h3 id="player-title">Preview</h3><button class="btn btn-ghost" type="button" id="close-player">Close</button></div>
+      <div id="player-slot"></div>
+      <p class="muted">If the player is blocked or requires login, <a id="player-link" target="_blank" rel="noopener noreferrer">open the original</a>.</p>
+    </dialog>
 
     <div class="content-grid">
       <section class="panel news-panel" data-section="news overview">
@@ -77,16 +130,21 @@
             <span id="news-updated" class="muted panel-sub"></span>
           </div>
           <div class="panel-actions">
-            <button type="button" id="refresh-news" class="btn btn-ghost" title="Re-fetch RSS and re-run AI Pick">Refresh news</button>
+            <button type="button" id="refresh-news" class="btn btn-ghost" title="Re-fetch RSS and update highlights">Refresh news</button>
           </div>
         </div>
         <div class="filter-rows">
+          <div class="news-tools">
+            <label><span class="sr-only">Search news</span><input type="search" id="news-search" placeholder="Search stories…" maxlength="160" /></label>
+            <label><span class="sr-only">News source</span><select id="news-source"><option value="">All sources</option></select></label>
+          </div>
+          <p id="news-health" class="muted" role="status"></p>
           <div class="filters" id="news-period-filters" aria-label="News time range">
             <button type="button" class="filter active" data-period="all">All</button>
             <button type="button" class="filter" data-period="hour">Last hour</button>
             <button type="button" class="filter" data-period="12h">12 hours</button>
-            <button type="button" class="filter" data-period="today">Today</button>
-            <button type="button" class="filter" data-period="week">This week</button>
+            <button type="button" class="filter" data-period="today">24 hours</button>
+            <button type="button" class="filter" data-period="week">7 days</button>
           </div>
           <div class="filters" id="news-filters" aria-label="News category">
             <button type="button" class="filter active" data-cat="all">All</button>
@@ -101,13 +159,13 @@
 
       <section class="panel aipick-panel" data-section="news overview">
         <div class="panel-header">
-          <h2>AI Pick</h2>
-          <div class="filters" id="aipick-filters" aria-label="AI Pick time range">
+          <h2>Highlights</h2>
+          <div class="filters" id="aipick-filters" aria-label="Highlights time range">
             <button type="button" class="filter" data-period="hour">Last hour</button>
             <button type="button" class="filter" data-period="12h">12 hours</button>
-            <button type="button" class="filter active" data-period="today">Today</button>
-            <button type="button" class="filter" data-period="week">This week</button>
-            <button type="button" class="filter" data-period="month">This month</button>
+            <button type="button" class="filter active" data-period="today">24 hours</button>
+            <button type="button" class="filter" data-period="week">7 days</button>
+            <button type="button" class="filter" data-period="month">30 days</button>
           </div>
         </div>
         <div id="aipick-feed" class="news-feed"></div>
@@ -130,7 +188,7 @@
           <div>
             <h2>Companies</h2>
             <span id="companies-videos-updated" class="muted panel-sub"></span>
-          </div><button type="button" id="refresh-videos" class="btn btn-ghost">Refresh videos</button>
+          </div>
         </div>
         <div id="companies-feed" class="creators-feed"></div>
         <div class="pager" id="companies-pager"></div>
@@ -143,19 +201,21 @@
           <div><h2>Benchmark Leaderboard</h2><span id="rankings-updated" class="muted"></span></div>
           <button type="button" id="refresh-rankings" class="btn btn-ghost">Refresh benchmarks</button>
         </div>
-        <div class="benchmark-tools"><label class="source-field" for="benchmark-source">Source<select id="benchmark-source"><option value="aa">Artificial Analysis</option></select></label><label class="search-field"><span class="sr-only">Search models</span><input id="benchmark-search" type="search" placeholder="Search model or creator…" /></label><div class="segmented" role="tablist" aria-label="Benchmark view"><button type="button" class="segment active" data-benchmark-view="tested">All tested</button><button type="button" class="segment" data-benchmark-view="best">Best per model</button></div><div class="segmented" role="tablist" aria-label="Model access"><button type="button" class="segment active" data-access-filter="all">All</button><button type="button" class="segment" data-access-filter="open">Open access</button></div></div>
-        <div class="table-wrap">
+        <div class="benchmark-tools"><label class="source-field" for="benchmark-source">Evaluation<select id="benchmark-source"><option value="ranked">LiveBench · model ranking</option></select></label><label class="source-field" id="lab-picker">Labs<select id="benchmark-lab"><option value="all">All labs</option><option value="mine">My labs</option></select></label>
+          <label class="source-field" id="suite-picker" hidden>Suite<select id="benchmark-suite"></select></label>
+          <label class="search-field"><span class="sr-only">Search models</span><input id="benchmark-search" type="search" placeholder="Search model or creator…" /></label><div class="segmented" role="group" aria-label="Benchmark view"><button type="button" class="segment active" data-benchmark-view="tested">All tested</button><button type="button" class="segment" data-benchmark-view="best">Best per model</button></div><div class="segmented" role="group" aria-label="Model access"><button type="button" class="segment active" data-access-filter="all">All</button><button type="button" class="segment" data-access-filter="open">Open access</button></div></div>
+        <div class="table-wrap" role="region" aria-label="Model rankings" tabindex="0">
           <table id="rankings-table">
             <thead>
               <tr>
                 <th>#</th>
                 <th class="sortable" data-sort="name">Model</th>
                 <th class="sortable" data-sort="creator">Creator</th>
-                <th class="sortable" data-sort="intelligence">AA Intelligence Index</th>
+                <th class="sortable" data-sort="intelligence">Overall</th>
                 <th class="sortable" data-sort="coding">Code</th>
                 <th class="sortable" data-sort="math">Math</th>
                 <th class="sortable" data-sort="priceBlended" title="USD per 1M tokens · input / output · blended = 3:1 input/output">$/1M in / out</th>
-                <th class="sortable" data-sort="speed">Speed</th>
+                <th class="sortable" data-sort="speed">Tokens/s</th>
                 <th class="sortable" data-sort="accessibilityScore">Access</th>
                 <th>Winners</th>
               </tr>
@@ -165,11 +225,20 @@
         </div>
         <div id="public-benchmark-view" class="public-benchmark-view hidden"></div>
         <div class="pager" id="rankings-pager"></div>
-        <p class="attribution" id="aa-attribution">
-          Benchmark data from <a href="https://artificialanalysis.ai/leaderboards/models" target="_blank" rel="noopener">Artificial Analysis</a>
-          (free API + public leaderboard). <a href="https://artificialanalysis.ai/methodology" target="_blank" rel="noopener">Read the current methodology</a>.
-          The AA Intelligence Index is a weighted evaluation of published tests, not a consensus score; small gaps do not prove superiority. A dash means Artificial Analysis did not publish that metric for the model.
+        <p class="attribution" id="live-attribution">
+          <a href="https://livebench.ai/" target="_blank" rel="noopener noreferrer">LiveBench 2.0</a> · Complete configurations only.
+          Scores are out of 100. Overall uses the published suite weights. Choose “LiveBench · suite details” for individual scores, coverage and methodology.
+          Labs are mapped by model family. Check the original for run settings.
         </p>
+        <p class="attribution hidden" id="aa-attribution">
+          Benchmark data from <a href="https://artificialanalysis.ai/leaderboards/models" target="_blank" rel="noopener noreferrer">Artificial Analysis</a>
+          (Free API, for personal use). <a href="https://artificialanalysis.ai/methodology/intelligence-benchmarking" target="_blank" rel="noopener noreferrer">Read the current methodology</a>.
+          The AA Intelligence Index is a weighted evaluation. Select a specific task for capability comparisons. Small gaps can be noise. A dash means unavailable. Prices are USD per million tokens. Blended prices use three input tokens per output token. Speed uses Performance v3 means.
+        </p>
+        <details class="attribution" id="reference-tests">
+          <summary>More evaluations · open the original tests</summary>
+          <p>These links open Artificial Analysis. Individual test results are separate from the indices in the Free API.</p>
+        </details>
       </section>
     </div>
 
@@ -177,11 +246,11 @@
     </div>
   </div>
 
-  <div id="stack-drawer" class="drawer hidden">
+  <dialog id="stack-drawer" class="drawer" aria-labelledby="stack-heading">
     <div class="drawer-backdrop"></div>
     <div class="drawer-panel">
       <div class="drawer-header">
-        <h2>My Stack</h2>
+        <h2 id="stack-heading">My Stack</h2>
         <button id="close-stack" class="btn btn-icon" type="button" aria-label="Close">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
         </button>
@@ -201,10 +270,11 @@
         <div id="suggestion-box" class="suggestion-box hidden"></div>
         <div class="form-actions">
           <button type="submit" class="btn btn-primary">Save</button>
+          <button type="button" class="btn btn-ghost" id="open-native-settings" hidden>Desktop settings</button>
         </div>
       </form>
     </div>
-  </div>
+  </dialog>
 
   <button type="button" id="chat-fab" class="chat-fab" aria-label="Ask AI Pulse" title="Ask AI Pulse">
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -230,6 +300,10 @@
       <button type="button" id="chat-clear" class="btn btn-ghost chat-clear">Clear</button>
     </div>
     <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+    <label id="chat-web-option" class="chat-web-option" hidden>
+      <input type="checkbox" id="chat-web" autocomplete="off">
+      Send this question to Tavily once · may use credits
+    </label>
     <form id="chat-form" class="chat-form">
       <textarea id="chat-input" rows="2" placeholder="Ask about news, benchmarks, your stack…" maxlength="4000"></textarea>
       <button type="submit" id="chat-send" class="btn btn-primary">Send</button>

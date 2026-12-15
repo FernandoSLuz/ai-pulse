@@ -3,6 +3,7 @@ import QtQuick.Controls
 import Quickshell.Io
 import qs.Ui
 import qs.Commons
+import "PulseData.js" as PulseData
 
 // AI Pulse for omarchy-shell: a bar readout (leader + curation health) and a
 // popup panel with the leaderboard, opened from the bar like the first-party
@@ -37,6 +38,9 @@ Panel {
   property string provider: ""
   property int modelCount: 0
   property var rankings: null   // { models, winners, variantAliases, updatedAt }
+  readonly property bool liveBench: models.length > 0 && String(models[0].slug).startsWith("livebench~")
+  readonly property bool cached: !!(rankings && rankings.health && rankings.health.stale)
+  readonly property string sourceLabel: models.length ? String(models[0].indexVersion || "").slice(0,56) : ""
   property var stack: null      // { entries, roleGaps }
   property string headline: ""
   property string lastError: ""
@@ -61,7 +65,7 @@ Panel {
   function resolveSlug(slug) { return aliases[slug] || slug }
 
   function shortName(name) {
-    return String(name || "")
+    return String(name || "").slice(0,256)
       .replace(/\s*\((?:Adaptive Reasoning|Non-reasoning|reasoning|Non-thinking|thinking)[^)]*\)/gi, "")
       .replace(/\s*\([^)]{18,}\)/g, "")
       .replace(/\s{2,}/g, " ")
@@ -69,10 +73,9 @@ Panel {
   }
 
   function cleanHeadline(text) {
-    return String(text || "").replace(/\((\d+\.\d{2,})\)/g, function (_, n) { return "(" + Number(n).toFixed(1) + ")" })
+    return String(text || "").slice(0,580).replace(/\((\d+\.\d{2,})\)/g, function (_, n) { return "(" + Number(n).toFixed(1) + ")" })
   }
 
-  function fmt(n) { return n > 0 ? String(Math.round(n * 10) / 10) : "—" }
   // Zero is a valid published price (for example, a free API). Only null,
   // non-numeric, and negative values mean that pricing is unavailable.
   function fmtPrice(n) {
@@ -91,7 +94,7 @@ Panel {
     if (!a) return "—"
     if (a.indexOf("Open") >= 0) return "Open"
     if (a.indexOf("Gated") >= 0) return "Gated"
-    return "API"
+    return a === "API only" ? "API" : "—"
   }
 
   function winnerMark(slug) {
@@ -104,7 +107,6 @@ Panel {
     return ""
   }
 
-  function quote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'" }
 
   readonly property var roleBySlug: {
     var map = {}
@@ -124,7 +126,7 @@ Panel {
   readonly property var rows: {
     var out = []
     var all = models
-    var limit = Math.max(5, rowLimit)
+    var limit = Math.max(5, Math.min(100,rowLimit))
     var shown = {}
     for (var i = 0; i < all.length && out.length < limit; i++) {
       var m = all[i]
@@ -141,18 +143,19 @@ Panel {
   }
 
   function rowFor(m, rank) {
+    var suites = m.evaluations || {}
     return {
       rank: rank,
       win: winnerMark(m.slug),
       role: roleBySlug[m.slug] || "",
       name: shortName(m.displayName || m.name),
       creator: m.creator || "",
-      intel: fmt(m.intelligence),
-      code: fmt(m.coding),
-      math: fmt(m.math),
-      price: fmtPrice(m.priceBlended),
-      spd: fmtSpeed(m.speed),
-      acc: shortAccess(m.accessibility),
+      intel: PulseData.score(m.intelligence),
+      code: PulseData.score(liveBench ? suites.Coding : suites.coding),
+      reasoning: PulseData.score(liveBench ? suites.Reasoning : suites.agentic),
+      price: liveBench ? PulseData.score(suites["Long Agentic"]) : fmtPrice(m.priceBlended),
+      spd: liveBench ? PulseData.score(suites.Design) : fmtSpeed(m.speed),
+      acc: liveBench ? PulseData.score(suites.Research) : shortAccess(m.accessibility),
       url: m.url || "",
       top: rank === 1
     }
@@ -173,10 +176,10 @@ Panel {
         if (models[j].slug === resolveSlug(e.modelSlug)) { model = models[j]; idx = j; break }
       }
       var intel = model ? (model.intelligence || 0) : 0
-      var delta = top && intel ? intel - top : 0
+      var delta = intel - top
       var standing = !model ? "not in board" : (delta >= -0.05 ? "at top" : delta.toFixed(1) + " vs #1")
       out.push({ label: meta.label.toUpperCase(), name: shortName(e.modelName || e.modelSlug),
-                 detail: (idx >= 0 ? "#" + (idx + 1) + " · " : "") + fmt(intel) + " · " + standing, gap: false })
+                 detail: (idx >= 0 ? "#" + (idx + 1) + " · " : "") + PulseData.score(model ? intel : null) + " · " + standing, gap: false })
     }
     var gaps = stack && stack.roleGaps ? stack.roleGaps : []
     for (var g = 0; g < gaps.length; g++) {
@@ -197,7 +200,8 @@ Panel {
 
   readonly property string barTooltip: {
     if (!online) return "AI Pulse: no server on port " + port + (lastError !== "" ? " (" + lastError + ")" : "")
-    var lines = ["AI Pulse"]
+    var lines = ["AI Pulse", sourceLabel]
+    if (cached) lines.push("Cached results")
     if (leader !== "") lines.push("Leader: " + leader)
     lines.push("Curation: " + (degraded ? "degraded (rules)" : (provider !== "" ? provider : "ok")))
     if (modelCount > 0) lines.push(modelCount + " models" + (updatedLabel !== "" ? " · updated " + updatedLabel : ""))
@@ -206,7 +210,8 @@ Panel {
 
   readonly property string statusLine: {
     if (!online) return "SERVER OFFLINE · PORT " + port
-    var parts = [degraded ? "CURATION DEGRADED (RULES)" : ("CURATION " + (provider !== "" ? provider.toUpperCase() : "OK"))]
+    var parts = [sourceLabel, degraded ? "CURATION DEGRADED (RULES)" : ("CURATION " + (provider !== "" ? provider.toUpperCase() : "OK"))]
+    if (cached) parts.push("CACHED")
     if (modelCount > 0) parts.push(modelCount + " MODELS")
     if (updatedLabel !== "") parts.push("UPDATED " + updatedLabel)
     return parts.join(" · ")
@@ -223,13 +228,14 @@ Panel {
   function applyHealth(text) {
     try {
       var h = JSON.parse(text)
-      online = h.ok === true && (h.app === undefined || h.app === "ai-pulse")
+      online = h.ok === true && h.app === "ai-pulse"
       modelCount = h.models !== undefined ? Number(h.models) : 0
       // lastOutcome = { source, model, degraded, at } (packages/server/src/analyst/engine.ts)
       var outcome = h.analyst ? h.analyst.lastOutcome : null
       var served = outcome ? (outcome.model || outcome.source || "") : ""
-      degraded = !!outcome && (outcome.degraded === true || outcome.source === "rules")
-      provider = degraded ? "" : String(served)
+      var ai = h.localAI ? h.localAI.state : "unconfigured"
+      degraded = PulseData.degraded(ai, outcome)
+      provider = ai === "ready" ? String(served || "local").slice(0,64) : "rules"
       lastError = ""
     } catch (e) {
       online = false
@@ -238,11 +244,15 @@ Panel {
   }
 
   function applyRankings(text) {
-    try { rankings = JSON.parse(text) } catch (e) { /* keep the last good snapshot */ }
+    try { rankings = PulseData.snapshot(text) } catch (e) { /* keep the last good snapshot */ }
   }
 
   function applyStack(text) {
-    try { stack = JSON.parse(text) } catch (e) { /* keep */ }
+    try {
+      var value = JSON.parse(text)
+      if (Array.isArray(value.entries) && value.entries.length <= 200 &&
+          (!value.roleGaps || (Array.isArray(value.roleGaps) && value.roleGaps.length <= 30))) stack = value
+    } catch (e) { /* keep */ }
   }
 
   function applyBriefing(text) {
@@ -254,7 +264,7 @@ Panel {
 
   Process {
     id: healthProc
-    command: ["curl", "-fsS", "--max-time", "3", root.apiBase + "/api/health"]
+    command: ["curl", "--disable", "--noproxy", "*", "--max-filesize", "8388608", "-fsS", "--max-time", "3", root.apiBase + "/api/health"]
     stdout: StdioCollector { onStreamFinished: root.applyHealth(text) }
     onExited: function (exitCode) {
       if (exitCode !== 0) { root.online = false; root.lastError = "curl exited " + exitCode }
@@ -262,17 +272,17 @@ Panel {
   }
   Process {
     id: rankingsProc
-    command: ["curl", "-fsS", "--max-time", "5", root.apiBase + "/api/rankings"]
+    command: ["curl", "--disable", "--noproxy", "*", "--max-filesize", "8388608", "-fsS", "--max-time", "5", root.apiBase + "/api/rankings"]
     stdout: StdioCollector { onStreamFinished: root.applyRankings(text) }
   }
   Process {
     id: stackProc
-    command: ["curl", "-fsS", "--max-time", "5", root.apiBase + "/api/stack"]
+    command: ["curl", "--disable", "--noproxy", "*", "--max-filesize", "8388608", "-fsS", "--max-time", "5", root.apiBase + "/api/stack"]
     stdout: StdioCollector { onStreamFinished: root.applyStack(text) }
   }
   Process {
     id: briefingProc
-    command: ["curl", "-fsS", "--max-time", "5", root.apiBase + "/api/briefing"]
+    command: ["curl", "--disable", "--noproxy", "*", "--max-filesize", "8388608", "-fsS", "--max-time", "5", root.apiBase + "/api/briefing"]
     stdout: StdioCollector { onStreamFinished: root.applyBriefing(text) }
   }
 
@@ -294,8 +304,9 @@ Panel {
   }
 
   function openUrl(url) {
-    if (!url || !root.bar) return
-    root.bar.run("xdg-open " + quote(url))
+    var checked = PulseData.modelLink(url)
+    if (!checked || !root.bar) return
+    Qt.openUrlExternally(checked)
     root.close()
   }
 
@@ -305,7 +316,7 @@ Panel {
 
   function openDashboard() {
     if (!root.bar) return
-    root.bar.run("xdg-open " + quote(apiBase + "/"))
+    Qt.openUrlExternally(apiBase + "/")
     root.close()
   }
 
@@ -339,9 +350,9 @@ Panel {
 
     WidgetButton {
       bar: root.bar
-      text: root.barText
+      text: PulseData.widgetText(root.barText)
       active: !root.online || root.degraded
-      tooltipText: root.barTooltip
+      tooltipText: PulseData.widgetText(root.barTooltip)
       onPressed: function (b) { root.handleBarPress(b) }
     }
   }
@@ -391,6 +402,7 @@ Panel {
           implicitHeight: Math.max(heroIcon.implicitHeight, heroLabels.implicitHeight)
 
           Text {
+            textFormat: Text.PlainText
             id: heroIcon
             text: root.icon
             color: !root.online || root.degraded ? root.bar.urgent : Color.accent
@@ -409,6 +421,7 @@ Panel {
             spacing: Style.space(2)
 
             Text {
+              textFormat: Text.PlainText
               width: parent.width
               text: root.leader !== "" ? root.leader : "AI Pulse"
               color: root.fg
@@ -418,6 +431,7 @@ Panel {
               elide: Text.ElideRight
             }
             Text {
+              textFormat: Text.PlainText
               width: parent.width
               text: root.statusLine
               color: !root.online ? root.bar.urgent : root.dim
@@ -430,6 +444,7 @@ Panel {
 
         // ---------- Analyst headline ----------
         Text {
+          textFormat: Text.PlainText
           visible: root.headline !== ""
           width: parent.width
           text: root.headline
@@ -470,6 +485,7 @@ Panel {
                 spacing: Style.space(2)
 
                 Text {
+                  textFormat: Text.PlainText
                   width: parent.width
                   text: modelData.label
                   color: modelData.gap ? Color.accent : root.dim
@@ -479,6 +495,7 @@ Panel {
                   elide: Text.ElideRight
                 }
                 Text {
+                  textFormat: Text.PlainText
                   width: parent.width
                   text: modelData.name
                   color: root.fg
@@ -487,6 +504,7 @@ Panel {
                   elide: Text.ElideRight
                 }
                 Text {
+                  textFormat: Text.PlainText
                   width: parent.width
                   text: modelData.detail
                   color: root.faint
@@ -515,6 +533,7 @@ Panel {
             anchors.verticalCenter: parent.verticalCenter
           }
           Text {
+            textFormat: Text.PlainText
             id: sectionMeta
             text: root.models.length > 0 ? "TOP " + Math.min(root.rowLimit, root.models.length) + " OF " + root.models.length : ""
             color: root.faint
@@ -559,6 +578,7 @@ Panel {
         }
 
         Text {
+          textFormat: Text.PlainText
           visible: root.models.length === 0
           width: parent.width
           text: root.online ? "Waiting for benchmark data…" : "Start AI Pulse to see the leaderboard."
@@ -570,6 +590,7 @@ Panel {
         PanelSeparator { foreground: root.fg }
 
         Text {
+          textFormat: Text.PlainText
           width: parent.width
           text: "j/k move · Enter open · R refresh · D dashboard · S settings · Esc close"
           color: root.faint
@@ -614,12 +635,12 @@ Panel {
         width: parent.width - root.colRank - root.colRole - root.colNum * 4 - root.colPrice - root.colAcc - root.colGap * 8
         text: "MODEL"; color: root.dim; font.pixelSize: Style.font.caption; alignRight: false
       }
-      Cell { width: root.colNum; text: "INT"; color: Color.accent; font.pixelSize: Style.font.caption; font.bold: true }
+      Cell { width: root.colNum; text: root.liveBench ? "PTS" : "INT"; color: Color.accent; font.pixelSize: Style.font.caption; font.bold: true }
       Cell { width: root.colNum; text: "CODE"; color: root.dim; font.pixelSize: Style.font.caption }
-      Cell { width: root.colNum; text: "MATH"; color: root.dim; font.pixelSize: Style.font.caption }
-      Cell { width: root.colPrice; text: "$/1M"; color: root.dim; font.pixelSize: Style.font.caption }
-      Cell { width: root.colNum; text: "SPD"; color: root.dim; font.pixelSize: Style.font.caption }
-      Cell { width: root.colAcc; text: "ACC"; color: root.dim; font.pixelSize: Style.font.caption }
+      Cell { width: root.colNum; text: root.liveBench ? "RSN" : "AGT"; color: root.dim; font.pixelSize: Style.font.caption }
+      Cell { width: root.colPrice; text: root.liveBench ? "AGENT" : "$/1M"; color: root.dim; font.pixelSize: Style.font.caption }
+      Cell { width: root.colNum; text: root.liveBench ? "DSN" : "SPD"; color: root.dim; font.pixelSize: Style.font.caption }
+      Cell { width: root.colAcc; text: root.liveBench ? "RSCH" : "ACC"; color: root.dim; font.pixelSize: Style.font.caption }
     }
   }
 
@@ -658,7 +679,7 @@ Panel {
       }
       Cell { width: root.colNum; text: row.entry.intel; color: Color.accent; font.bold: true }
       Cell { width: root.colNum; text: row.entry.code; color: root.fg }
-      Cell { width: root.colNum; text: row.entry.math; color: root.dim }
+      Cell { width: root.colNum; text: row.entry.reasoning; color: root.dim }
       Cell { width: root.colPrice; text: row.entry.price; color: root.fg }
       Cell { width: root.colNum; text: row.entry.spd; color: root.fg }
       Cell { width: root.colAcc; text: row.entry.acc; color: root.dim; font.pixelSize: Style.font.caption }

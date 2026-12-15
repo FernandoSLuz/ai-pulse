@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "fernando.ai-pulse",
   "name": "AI Pulse",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "Fernando Silva da Luz",
   "license": "UNLICENSED",
   "homepage": "https://github.com/FernandoSLuz/ai-pulse",
@@ -11,7 +11,7 @@
   "entryPoints": { "barWidget": "AiPulse.qml" },
   "barWidget": {
     "displayName": "AI Pulse",
-    "description": "Leader of the AI Pulse leaderboard; turns urgent when the server is down or curation is degraded. Left = leaderboard panel, right = settings, middle = refresh.",
+    "description": "Reads the local AI Pulse service at the configured interval. Click for rankings, right-click for settings, middle-click to refresh.",
     "category": "Info",
     "aliases": ["ai-pulse", "aipulse", "models", "llm", "leaderboard"],
     "allowMultiple": false,

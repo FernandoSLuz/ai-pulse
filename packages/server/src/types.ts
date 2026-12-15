@@ -3,6 +3,9 @@ export interface ModelRecord {
   name: string;
   creator: string;
   intelligence: number;
+  configurationId?: string;
+  indexVersion?: string | null;
+  evaluations?: Record<string, number>;
   coding: number;
   math: number;
   /** USD per 1M tokens. null means the source did not publish the field. */
@@ -55,6 +58,7 @@ export interface VideoItem {
   link: string;
   channel: string;
   channelHandle: string;
+  channelId?: string;
   publishedAt: string;
   thumbnail: string;
   fetchedAt: string;

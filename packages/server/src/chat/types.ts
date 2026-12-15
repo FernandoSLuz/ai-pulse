@@ -9,13 +9,6 @@ export interface SearchResult {
   snippet: string;
 }
 
-export interface SearchAgentResult {
-  query: string;
-  backend: "tavily" | "gemini" | "none";
-  results: SearchResult[];
-  error?: string;
-}
-
 export type SearchBackend = "tavily" | "none";
 
 export interface ChatCitation {
@@ -33,14 +26,3 @@ export interface ChatReply {
 
 export type ChatProvider = "local";
 export interface ChatEnv { tavilyKey?: string; }
-
-export interface ToolCallRequest {
-  id: string;
-  name: string;
-  arguments: Record<string, unknown>;
-}
-
-export interface ProviderTurn {
-  content: string | null;
-  toolCalls: ToolCallRequest[];
-}

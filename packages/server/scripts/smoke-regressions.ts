@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { mergeBenchmarkModels } from "../src/fetchers/merge-models.js";
 import { collapseVariants } from "../src/collapse-variants.js";
 import { enrichAccessibility } from "../src/fetchers/huggingface-access.js";
 import { computeWinners } from "../src/rankings.js";
-import { fetchAaPublicSiteModels } from "../src/fetchers/aa-public-site.js";
+import { fetchArtificialAnalysisModels } from "../src/fetchers/artificial-analysis.js";
 import type { ModelRecord } from "../src/types.js";
 
 function model(overrides: Partial<ModelRecord> = {}): ModelRecord {
@@ -14,33 +13,6 @@ function model(overrides: Partial<ModelRecord> = {}): ModelRecord {
     ...overrides,
   };
 }
-
-// Missing pricing remains missing; it never turns into $0/free during merge.
-const missingPrice = mergeBenchmarkModels([model({ priceInput: null, priceOutput: null, priceBlended: null })], [model({ priceInput: null, priceOutput: null, priceBlended: null })]);
-assert.equal(missingPrice[0].priceBlended, null);
-const free = mergeBenchmarkModels([model({ priceBlended: null })], [model({ priceBlended: 0, priceInput: 0, priceOutput: 0 })]);
-assert.equal(free[0].priceBlended, 0, "published free must remain zero, not missing");
-
-// A real pair of prices uses AA's documented 3:1 blend.
-const priced = mergeBenchmarkModels([model({ priceInput: 1, priceOutput: 5, priceBlended: null })], []);
-assert.equal(priced[0].priceBlended, null, "merge must not invent a price when only one source row exists");
-const enriched = mergeBenchmarkModels([model({ priceInput: 1, priceOutput: 5, priceBlended: null })], [model({ priceInput: 1, priceOutput: 5, priceBlended: 2 })]);
-assert.equal(enriched[0].priceBlended, 2);
-const publicTuple = mergeBenchmarkModels(
-  [model({ priceInput: 1, priceOutput: 5, priceBlended: 2, accessibility: "Unknown", accessibilityScore: 0, priceSourceUrl: "api" })],
-  [model({ priceInput: null, priceOutput: null, priceBlended: 2.5, accessibility: "Open weights", accessibilityScore: 4, weightsUrl: "site-weights", priceSourceUrl: "site" })],
-)[0];
-assert.equal(publicTuple.priceInput, null, "pricing must not mix API input with public blend");
-assert.equal(publicTuple.priceOutput, null, "pricing must not mix API output with public blend");
-assert.equal(publicTuple.priceBlended, 2.5);
-assert.equal(publicTuple.accessibility, "Open weights");
-assert.equal(publicTuple.weightsUrl, "site-weights");
-const variantsWithPrices = mergeBenchmarkModels(
-  [model({ slug: "demo-a", priceBlended: 1 }), model({ slug: "demo-b", priceBlended: 9 })],
-  [model({ slug: "demo-a", priceBlended: 2 })],
-);
-assert.equal(variantsWithPrices.find((m) => m.slug === "demo-a")?.priceBlended, 2);
-assert.equal(variantsWithPrices.find((m) => m.slug === "demo-b")?.priceBlended, 9);
 
 // Effort variants collapse for presentation, while SQLite/source slugs remain distinct.
 const variants = collapseVariants([
@@ -58,25 +30,54 @@ const winners = computeWinners([
 ]);
 assert.equal(winners.price, "free", "published free price zero is a valid winner");
 
-// AA sends family metadata and metric rows separately. Metric names must win
-// so effort/settings variants survive into the slug-level store.
+// One complete API snapshot, with no public-site extraction or paid fallback.
 const oldAaFetch = globalThis.fetch;
-const aaFixture = [
-  JSON.stringify({ slug: "family-max", name: "Family (Max)", intelligenceIndex: 90, price1mInputTokens: 1, price1mOutputTokens: 2 }),
-  JSON.stringify({ slug: "family-xhigh", shortName: "Family (XHigh)", intelligenceIndex: 89, price1mInputTokens: 1, price1mOutputTokens: 2 }),
-  JSON.stringify({ slug: "family-high", name: "Family (High)", intelligenceIndex: 88, price1mInputTokens: 1, price1mOutputTokens: 2 }),
-  JSON.stringify({ slug: "family-max", name: "Family", creator: { name: "Vendor" }, releaseDate: "2026-10-01" }),
-  JSON.stringify({ slug: "family-xhigh", name: "Family", creator: { name: "Vendor" }, releaseDate: "2026-10-01" }),
-  JSON.stringify({ slug: "family-high", name: "Family", creator: { name: "Vendor" }, releaseDate: "2026-10-01" }),
-].join("\n");
-globalThis.fetch = (async () => new Response(aaFixture, { status: 200 })) as typeof fetch;
-const aaVariants = await fetchAaPublicSiteModels();
-assert.deepEqual(new Map(aaVariants.map((m) => [m.slug, m.name])), new Map([
-  ["family-max", "Family (Max)"],
-  ["family-xhigh", "Family (XHigh)"],
-  ["family-high", "Family (High)"],
-]));
-globalThis.fetch = oldAaFetch;
+try {
+  let calls = 0;
+  const page = (n:number) => ({
+    tier:"free", intelligence_index_version:5, pagination:{page:n,page_size:1,total_pages:2,has_more:n===1},
+    data:[{id:"id-"+n,name:"Family ("+n+")",slug:"family",model_creator:{name:"Vendor"},
+      pricing:{price_1m_input_tokens:n===1?0:2,price_1m_output_tokens:n===1?0:null},
+      evaluations:{artificial_analysis_intelligence_index:80-n,artificial_analysis_coding_index:n===1?0:null},
+      performance:{median_output_tokens_per_second:777},performance_v3:{mean_output_tokens_per_second:50},
+    }],
+  });
+  globalThis.fetch = async (url,opts) => {
+    calls++;
+    assert.equal(String(url),"https://artificialanalysis.ai/api/v2/language/models/free?page="+calls);
+    assert.equal(opts?.redirect,"error");
+    return Response.json(page(calls));
+  };
+  assert.deepEqual(await fetchArtificialAnalysisModels(),[]);
+  assert.equal(calls,0);
+  const rows = await fetchArtificialAnalysisModels("fixture");
+  assert.equal(calls,2);
+  assert.deepEqual(rows.map(m=>m.slug),["family~id-1","family~id-2"]);
+  assert.equal(rows[0].speed,50);
+  assert.equal(rows[0].priceBlended,0);
+  assert.equal(rows[1].priceBlended,null);
+  assert.deepEqual(rows.map(m=>m.evaluations),[{coding:0},{}]);
+  for (const mode of ["broken","duplicate","version","size"]) {
+    calls=0;
+    globalThis.fetch = async () => {
+      const data=page(++calls);
+      if(calls===2) {
+        if(mode==="broken") return new Response("bad");
+        if(mode==="duplicate") data.data[0].id="id-1";
+        if(mode==="version") data.intelligence_index_version=6;
+        if(mode==="size") data.pagination.page_size=2;
+      }
+      return Response.json(data);
+    };
+    await assert.rejects(fetchArtificialAnalysisModels("fixture"));
+  }
+  for (const status of [401,403,429,503]) {
+    calls=0;
+    globalThis.fetch = async () => { calls++; return new Response("",{status}); };
+    await assert.rejects(fetchArtificialAnalysisModels("fixture"),new RegExp(String(status)));
+    assert.equal(calls,1);
+  }
+} finally { globalThis.fetch=oldAaFetch; }
 
 // An arbitrary third-party Apache repository is not provenance.
 const oldFetch = globalThis.fetch;

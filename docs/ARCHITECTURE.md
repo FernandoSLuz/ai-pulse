@@ -1,235 +1,55 @@
 # Architecture
 
-AI Pulse is a local "AI model radar" for Windows, macOS, and Linux (Omarchy/Hyprland). It combines a news feed, benchmark rankings, a local AI-analyst briefing, local chat with optional web search, a "My Stack" upgrade advisor, and an always-on desktop leaderboard widget — all driven from a single desktop app.
+AI Pulse has two local hosts and one dashboard. The desktop runs an Express service. Android serves packaged assets and a narrow device API inside its own WebView. They never need to find each other over the network.
 
-This document explains how the pieces fit together: the three packages, the supervisor process model, and how data flows through a poll cycle.
+## Where to change behavior
 
-> Related docs: project overview in [`../README.md`](../README.md); API keys and file locations in [`./CONFIGURATION.md`](./CONFIGURATION.md); installing the app in [`./INSTALL.md`](./INSTALL.md); dev commands in [`./CONTRIBUTING.md`](../CONTRIBUTING.md); CI and tagging in [`./RELEASING.md`](./RELEASING.md).
-
-## Overview
-
-AI Pulse is a **monorepo** managed with **npm workspaces**. It ships as three packages, plus an optional Omarchy bar plugin, each with a distinct responsibility:
-
-| Package | Type | Responsibility |
-| --- | --- | --- |
-| `packages/widget` | Electron desktop app | The single entry point and control surface. Supervises the server, and owns the tray, the Settings/control window, and the docked leaderboard window. |
-| `packages/server` | Node service | Node + Express + WebSocket + SQLite. Polls data sources, runs the AI analyst, and serves the REST API, the WebSocket feed, and the static web dashboard. |
-| `packages/web` | Static browser dashboard | A **content view only** — news, benchmarks, videos, chat, and briefings. Served by the server. |
-| `packages/omarchy-plugin` | omarchy-shell plugin | Optional bar widget (`fernando.ai-pulse`) for Omarchy: shows the current leader and opens the dashboard/Settings. Installed by `npm run linux:install`, not shipped inside the app packages. |
-
-The Electron app is the only place you edit configuration; the web dashboard is purely for viewing content.
-
-## The three packages
-
-### `packages/widget` — the desktop app (control surface)
-
-The Electron app is the **single entry point**. Its main process:
-
-- **Supervises the server** as a child process (see [Process model](#process-model)).
-- Shows the **tray** with `Restart/Stop/Start Background Service` and `Quit AI Pulse` (which stops both the server and the app).
-- Shows the **Settings/control window** — the one place you edit local AI preferences and optional integration tokens.
-- Shows the **docked leaderboard window** — the always‑on desktop widget.
-- **Integrates with the desktop per OS** (`src/platform.ts`). On Windows the NSIS installer provides the shortcuts and the `aipulse://` registry entry, and "Start on login" is an `HKCU` Run entry. On Linux the app itself writes, on every start, `~/.local/share/applications/ai-pulse.desktop` (launcher + `aipulse://` handler via `xdg-mime`), the hicolor icon, and — while "Start on login" is on — `~/.config/autostart/ai-pulse.desktop`. The tray is a StatusNotifierItem over D-Bus there (no appindicator library needed).
-
-The web dashboard's settings gear no longer edits anything itself: it redirects to the desktop app via the `aipulse://` deep link, with an in‑browser fallback drawer if the app isn't installed.
-
-### `packages/server` — the Node service
-
-The server is the workhorse. It:
-
-- Polls **Artificial Analysis**, **LiveBench**, and **SWE-bench Verified** for separate benchmark boards, **RSS feeds** for news, and **YouTube** for creator **and company** videos.
-- Runs the **AI analyst** to curate and brief.
-- Persists everything to **SQLite** (`better-sqlite3`).
-- Serves the **REST API**, the **WebSocket feed**, and the **static web dashboard**.
-
-It listens on **port 3847** by default (configurable in Settings).
-
-### `packages/web` — the static dashboard
-
-A static browser dashboard served by the server. It renders news, benchmarks, creator videos, company videos, chat, and briefings. It holds no configuration — its settings gear defers to the desktop app.
-
-## Process model
-
-The Electron **main process supervises the server as a child process**. It spawns the server using Electron's bundled Node — `child_process.spawn` with `ELECTRON_RUN_AS_NODE=1` — so no separate Node install is required.
-
-A **`ServerSupervisor`** keeps the child healthy:
-
-- It **health‑pings `GET /api/health` every 20s**.
-- On a **crash**, it restarts the server with **exponential backoff capped at 30s**.
-- On a **hang** (after **3 consecutive failed health checks**), it restarts the server.
-
-Server `stdout`/`stderr` are written to `userData/logs/server.log`, **rotated at 5 MB**. Service controls (`Restart/Stop/Start Background Service`) and `Quit AI Pulse` live in the tray.
-
-The server binds **`127.0.0.1`** by default (`AI_PULSE_BIND_HOST=0.0.0.0` to expose it), restricts CORS to its own origins, and shuts down cleanly on `SIGTERM`/`SIGINT`, checkpointing SQLite first. `GET /api/health` carries `app: "ai-pulse"`, `version` (from `AI_PULSE_VERSION`, which the app sets when spawning) and `pid`; the supervisor only **adopts** an already-running listener on the port if it identifies itself that way, so a stranger on 3847 is treated as a port conflict rather than as our server.
-
-```mermaid
-flowchart TD
-    subgraph Electron["Electron desktop app — packages/widget"]
-        Tray["Tray menu"]
-        Settings["Settings / control window"]
-        Leaderboard["Docked leaderboard window"]
-        Supervisor["ServerSupervisor"]
-    end
-
-    subgraph Server["Server child process — packages/server"]
-        REST["REST API"]
-        WS["WebSocket feed"]
-        StaticWeb["Static web dashboard"]
-    end
-
-    DB[("SQLite — ai-pulse.db")]
-    Browser["Web dashboard in browser — packages/web"]
-    Theme["Omarchy theme — colors.toml (Linux)"]
-
-    subgraph Sources["External data sources"]
-        AA["Artificial Analysis"]
-        RSS["RSS feeds"]
-        YT["YouTube"]
-        LLM["Local GGUF + llama-server"]
-    end
-
-    Supervisor -- "spawns + health-pings GET /api/health" --> Server
-    Server -- "reads / writes" --> DB
-    Server -- "serves static files" --> StaticWeb --> Browser
-    Server --> WS -- "live feed" --> Browser
-    Server --> REST -- "requests" --> Browser
-    Theme -- "watched → /theme.css" --> Server
-
-    AA -- "benchmarks" --> Server
-    RSS -- "news" --> Server
-    YT -- "videos" --> Server
-    LLM -- "curation / analyst / chat" --> Server
-```
-
-## Request / data flow
-
-A **poll cycle** moves data from the outside world into SQLite, decides what changed, and pushes updates to any connected clients:
-
-1. **Fetch.** Pull the latest benchmarks (Artificial Analysis), news (RSS), and videos (YouTube creators + companies).
-2. **Upsert.** Write the fetched records into SQLite.
-3. **Detect changes.** Compare against what's already stored to find new models, leader changes, breaking news, and other deltas.
-4. **Run the analyst.** The **LLM router** (see below) curates and produces briefings/analysis for the changes.
-5. **Broadcast.** Push updates over the **WebSocket** feed to connected dashboards **and send desktop notifications** (Windows toasts; `notify-send`/libnotify on Linux) for relevant events.
-
-Alongside the poll cycle, clients read content on demand via the **REST API**, and the embedded **chat** answers questions through its web‑search agent.
-
-### AI curation reliability
-
-Curation and chat use a **local GGUF model** served by the bundled/configured llama-server runtime. The first setup detects available RAM, offers light/balanced profiles, downloads the selected model with progress and hash verification, and permits cancellation. The model catalogue is maintained separately so a tested profile can be replaced without duplicating model sizes in this document.
-
-| # | Local mode |
+| Area | Owner |
 | --- | --- |
-| 1 | Light profile — Qwen3.5 0.8B Q4 GGUF (catalogue-pinned) |
-| 2 | Balanced profile — Qwen3 1.7B Q8_0 GGUF (catalogue-pinned) |
+| Lab aliases, recommendations, preferences, import rules | `packages/server/src/shared/{curation,social,transfer}.ts` |
+| Catalog of public RSS/Atom URLs and verified YouTube IDs | `packages/server/config/sources.json` |
+| Canonical HTTPS links, classification and duplicate grouping | `packages/server/src/shared/{urls,news}.ts` |
+| Version discovery, suite mathematics and identity mapping | `packages/server/src/shared/{livebench,boards,measurements,aa}.ts` |
+| Desktop service, migrations and adapters | `packages/server/src/{index,db,sources,library}.ts`, `fetchers/`, `benchmarks/` |
+| Local file pins and eligibility | `packages/server/src/shared/models.ts`, `packages/server/src/local-ai/catalog.ts` |
+| Briefing, ballots and desktop chat | `packages/server/src/analyst/` and `chat/` |
+| Dashboard and display rules | `packages/web/{app,evaluations,library,facts,widget}.js` |
+| Android data access and conversation | `packages/web/{mobile,mobile-feeds,mobile-storage,device-chat}.js` |
+| WebView, transport, file verification and CPU inference | `packages/android/src/com/aipulse/mobile/` and `packages/android/native/pulse.cpp` |
+| Desktop parent, tray, supervisor, settings and OS integration | `packages/widget/`, `packages/omarchy-plugin/fernando.ai-pulse/` |
 
-The local runtime reports download, hash, startup, and cancellation states. If
-the model is unavailable, deterministic rules continue to provide rankings and
-briefings; the app exposes that state instead of silently pretending a model ran.
-The runtime is CPU-only and local; optional benchmark, search, and X integrations
-never provide or substitute a language model.
+Shared TypeScript modules must work in a browser without filesystem, Node imports at runtime, credentials or DOM dependencies. The server build emits ESM into `dist/shared`. The source server serves it under `/shared`, the Electron resource builder emits browser ESM and the Android build copies the shared modules and validated catalog. Rebuild after changes to shared TypeScript. Android profile metadata is generated from the same model definitions as desktop.
 
-Curation **never silently degrades**. Every run records the local profile/runtime or deterministic **"rules"** mode in the DB. `GET /api/health` returns model download/runtime status plus the last outcome, so the app can show local readiness or `AI: degraded (rules)`. No cloud key is required.
+## Desktop process model
 
-### Benchmark ingestion
+Electron owns native settings, tray, leaderboard and a supervised server child. The supervisor checks the local listener's identity through `GET /api/health` before adopting it. SQLite is the persistent store. Migration checks existing columns before altering a table. Keep upgrades idempotent and retain existing user data. The desktop dashboard also works in a normal browser through the loopback service.
 
-The dashboard defaults to all tested configurations (`testedModels` / `testedWinners`).
-The optional best-per-model view and compact widget use grouped `models` / `winners`.
-Grouping retains the winning row’s exact tested name; it never combines scores or prices
-from different settings. The AA Intelligence Index is a weighted external evaluation,
-not a consensus ranking. Every row links to its AA configuration page.
+The launcher passes a resource root, web directory, port, data directory and optional integration settings to the service. esbuild bundles server dependencies other than native/optional externals. Native SQLite prebuilds depend on platform and architecture. Node-API support in both Electron and Node matters. See [packaging](RELEASING.md).
 
-Model rankings come from the **public Artificial Analysis leaderboard** (RSC payload, no key
-required): `fetchAaPublicSiteModels` joins the payload's metadata rows (name/creator) with its
-metric rows (intelligence/pricing/speed) by slug and drops models AA marks as deprecated. The
-keyed `AA_API_KEY` API is optional enrichment — it is skipped when the key is absent, and a
-rejected/expired key never fabricates rows. When a full feed (≥100 models) is fetched, rows for
-models absent from it are pruned, so the DB mirrors the live leaderboard instead of accumulating
-stale entries.
+Requests with a foreign browser origin cannot mutate the local service. The default server checks its Host header, restricts frame domains and serves a content security policy. This is a local application. A process already running under the user account can still call the server. Do not expose it as a public API.
 
-`benchmarks/public-sources.ts` polls LiveBench and SWE-bench Verified independently
-every two hours. `GET /api/benchmarks` exposes their cached boards;
-`POST /api/benchmarks/refresh` requests a coalesced, rate-limited refresh, and
-`{type:"public_benchmarks"}` broadcasts results. Successful snapshots persist in
-SQLite metadata and survive restarts. Failed or invalid responses retain the last
-snapshot with an error and stale indicator.
+### Content and data
 
-LiveBench's current suite version is discovered from its official repository. Its
-global score uses equal weighting of category means, matching the published
-formula; missing data is not zero. The suite release date is distinct from the
-fetch date. SWE-bench rows describe agent/model systems with submission dates,
-source check status, and source warnings. Scores, prices, and license claims are
-never transferred between these boards or used to create a combined ranking.
+1. A refresh reads and validates the catalog, applies local preferences and uses bounded source adapters. Invalid JSON retains the last valid in-memory catalog and produces a visible error.
+2. News goes through common URL normalization, date and topic filtering and duplicate detection. Matching URLs have tracker parameters removed. A near-match requires compatible identities and numbers within 48 hours. Priority favors the smaller tier number, then relevance, then earlier publication. The star score is an editorial heuristic. A score is never evidence of factual correctness.
+3. Each evaluation has its own source, dates and cache. LiveBench release discovery extracts a single recognized date list from a bounded same-host resource as text. It never executes fetched JavaScript. The release cannot roll back. The reviewed floor and last successful version survive discovery failures with a stale warning. The primary table takes only complete rows. Artificial Analysis uses stable IDs across all pages of one API version. Its economics and speed fields stay separate from benchmark grades.
+4. The UI receives initial snapshots and WebSocket changes. The existing `GET /api/videos` contract defaults to `kind=creator`. The `videos` message carries creators in `items` and companies in `companyItems`. Keep distinct creator and company filters when updating the desktop widget.
+5. The briefing starts with rules. Optional desktop inference selects IDs from bounded lists. The renderer resolves the selected records and source links locally. Deterministic news and leaderboard questions bypass free-form generation. Optional Tavily search requires an affirmative flag for the current question. Search or article text is untrusted input.
 
-## Key modules per package
+### Local runtime
 
-### `packages/server`
+Setup is an explicit action. A pinned runtime and GGUF are checked before the install manifest is promoted. Startup validates an existing manifest without fetching weights. The CPU server binds a random loopback port. A per-run token is passed to its wrapper through standard input. The inference process receives a restricted environment. Cleanup follows the parent lifetime. A failed install or unavailable service leaves the rule-based features usable.
 
-| Path | Role |
-| --- | --- |
-| `fetchers/` | Pull benchmarks (Artificial Analysis), news (RSS), and videos (YouTube). |
-| `benchmarks/public-sources.ts` | Fetch, validate, and cache independent public LiveBench and SWE-bench boards without tokens. |
-| `collapse-variants.ts` | Presentation-only collapse of effort/reasoning variants for the leaderboard. |
-| `rankings.ts` | Builds `/api/rankings` after collapse; winners and ★ always point at a visible row. |
-| `analyst/llm-router.ts` | Selects the local runtime/profile and rules mode. |
-| `analyst/engine.ts` | Runs the AI analyst / curation logic. |
-| `poll-health.ts` | Records poll outcomes and provider status surfaced by `/api/health`. |
-| `db.ts` | SQLite access via `better-sqlite3`. |
-| `chat/` | The embedded chat web‑search agent. |
-| `theme.ts` | Omarchy theme bridge: reads `colors.toml`, serves `/theme.css`, `/api/theme`, `/api/theme/reload`, and pushes `{type:"theme"}` over the WebSocket. |
+## Android process model
 
-## Video `kind` and client contracts
+The internal origin `https://appassets.androidplatform.net` is handled in Java. The WebView only loads packaged code. Third-party HTML, files, content URLs, popups and arbitrary network navigation have no privileged execution path. External HTTPS navigation requires a user gesture and is handed to Android. The app uses neither a general-purpose JavaScript bridge nor an open URL proxy. Only fixed feed URLs and strict service paths are eligible for native requests. The transport rejects redirects and imposes size and time bounds. The manifest allows network access and network-state checks only.
 
-Each `VideoItem` has `kind: "creator" | "company"` (absent = creator). `migrateVideoColumns` adds the column with default `'creator'` so existing rows stay valid. `GET /api/videos` without `kind` returns **creators only** — that is the contract the compact widget (`?limit=3`) and older bundled dashboards rely on. `?kind=company` feeds the Companies panel; `?kind=all` is available for tooling.
+The mobile adapter implements the operations used by the dashboard against IndexedDB snapshots and the app-local transport. Updates replace a snapshot only after parsing. Automatic polling is foreground-only and initially disabled. The Basic variant carries no shared libraries. The ARM64 variant adds llama.cpp and a narrow JNI entry point. Import goes through the system picker, checks the exact length and hash and only then replaces the private model. Native chat uses two CPU threads, a 2,048-token context and up to 192 generated tokens. An overlong input fails explicitly.
 
-The WebSocket payload `{type:"videos"}` keeps `items` as creators and adds `companyItems` for the Companies panel. Do not rename those fields.
+## Extending the directory
 
-Company channels live in `config/sources.json` as `companyChannels` (same shape as `youtubeChannels`). They are polled alongside creators; a company-fetch failure must not block creator persist/broadcast.
-
-The dashboard can add a YouTube channel by username, `@username`, public
-channel URL, or channel ID. The selected `creator`/`company` kind is persisted
-in SQLite after the public RSS feed is validated, including the requirement for
-an item from the last 90 days. The current schema permits one kind per channel
-identity, so the same channel cannot be assigned to both panels.
-
-## Variant collapse (presentation only)
-
-`merge-models.ts` still merges **by slug** so variants stay separate in SQLite. `buildRankingsSnapshot` sorts by intelligence, then `collapseVariants` groups effort/reasoning siblings and keeps one survivor (highest intelligence → highest coding → lowest price). The snapshot includes `variantAliases` (collapsed slug → visible slug) and `variantsCollapsed`. Clients resolve saved My Stack slugs through that map so `#N PRI` and `row-mine` stay on a visible row. `/api/models` still lists every variant so the user can pick the exact one.
-
-### `packages/widget`
-
-| Path | Role |
-| --- | --- |
-| `main.ts` | Electron main process: windows, tray, and app lifecycle. |
-| `src/supervisor.ts` | `ServerSupervisor` — spawns, health‑pings, and restarts the server child. |
-| `src/config.ts` | Loads and edits `config.json` (local AI preferences + optional integration tokens). |
-| `src/paths.ts` | Resolves userData, resource, DB, and log locations. |
-| `src/platform.ts` | Linux desktop integration: `.desktop` entry, icon, `aipulse://` handler, XDG autostart. |
-| `renderer/settings.*` | The Settings/control window UI. |
-| `linux/hypr/ai-pulse.lua` | Hyprland window rule for the leaderboard (float, pin, dock right below the bar). |
-| `linux/hooks/ai-pulse-theme-set` | Omarchy `theme-set` hook: `POST /api/theme/reload` on theme switch. |
-| `scripts/linux-install.mjs` | `npm run linux:install` / `linux:uninstall` — installs the rule, the hook, and the bar plugin into `~/.config`. |
-
-### `packages/omarchy-plugin`
-
-| Path | Role |
-| --- | --- |
-| `fernando.ai-pulse/manifest.json` | Plugin manifest (settings: `port`, `interval`, `showLeader`, `maxChars`). |
-| `fernando.ai-pulse/BarWidget.qml` | The bar widget: current leader (signal glyph + name); urgent when the server is down or curation is degraded; left click = dashboard, right click = Settings (`aipulse://`), middle click = refresh. |
-
-## Linux desktop integration (Hyprland / Omarchy)
-
-- Both Electron windows have the window class **`ai-pulse`** (`app.setDesktopName("ai-pulse.desktop")`, matching `StartupWMClass` in the packaged `.desktop` entry). Window rules and scripts match on that, never on `Electron`.
-- On Wayland the compositor owns placement and stacking, and Hyprland has no always‑on‑top. The **Always on top** toggle is therefore disabled on Linux; instead `linux/hypr/ai-pulse.lua` (installed to `~/.config/hypr/ai-pulse.lua` and required from `hyprland.lua`) floats the leaderboard, pins it to all workspaces, and docks it to the right edge below the bar.
-- **Theme**: on Omarchy the server reads `~/.local/state/omarchy/current/theme/colors.toml` (override with `OMARCHY_THEME_COLORS`), maps it onto the CSS variables of `packages/web/styles.css`, and serves `GET /theme.css`, which the dashboard and the leaderboard link. It watches the theme directory and pushes `{type:"theme"}` over the WebSocket so pages recolor without a reload; `POST /api/theme/reload` covers what inotify misses (the installed hook calls it). Without the file the stylesheet is empty, so Windows is unaffected.
-- **Bar widget**: `packages/omarchy-plugin/fernando.ai-pulse` polls the server, shows the leader, and flags the bar entry as urgent when the server is down or curation is degraded to rules.
-
-## Serving and endpoints
-
-The server both serves the dashboard and exposes the live/data APIs:
-
-- **Static web dashboard** — the `packages/web` content view, served directly by the server.
-- **REST API** — on‑demand reads, including `GET /api/health` for supervisor health‑pings, provider status, and the `app`/`version`/`pid` identity.
-- **WebSocket feed** — live push of poll updates to connected dashboards (plus `{type:"theme"}` on Omarchy theme changes).
-- **Theme bridge** (Linux/Omarchy) — `GET /theme.css`, `GET /api/theme`, `POST /api/theme/reload`; empty on Windows.
-
-For configuration, data locations, and how keys reach the server child, see [`./CONFIGURATION.md`](./CONFIGURATION.md).
+- **A new account** requires no patch. Use **Sources** or import a list. For a recommended entry, link the author's site or a confirmed channel, explain the editorial reason and set language and access mode. Distinguish a useful archive from a current feed.
+- **A new link-only network** starts in `NETWORKS` in [social.ts](../packages/server/src/shared/social.ts). Specify exact hosts, a handle pattern, canonical prefix, reserved paths and optional post pattern. The menu reads this registry. Add valid, malformed and ambiguous examples to [the curation tests](../packages/server/scripts/curation-smoke.ts).
+- **A new automatic feed** needs an authorized documented public endpoint, a narrowly scoped request builder, stable identity, date and size checks and tests for empty/failed responses. Add both service and mobile readers and the native transport policy when applicable. Embed permission alone is insufficient.
+- **A new player** requires a review of the official terms and minimum player behavior. Construct its URL from validated IDs. Keep click-to-load, the direct link and a restrictive frame policy. Never inject provider HTML or accept arbitrary script templates.
+- **A new leaderboard** needs a dated source, unit, coverage and missing-value policy. Keep scores in a separate series. Add malformed input, ties, partial data, rollback and offline restart tests. Never infer a weight license or price from a family name.

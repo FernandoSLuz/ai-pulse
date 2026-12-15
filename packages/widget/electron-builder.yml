@@ -5,7 +5,7 @@ copyright: © 2026 Fernando Luz
 # electron is hoisted to the repo-root node_modules by npm workspaces, so
 # electron-builder (run from packages/widget) can't auto-detect the version.
 # Pin it explicitly; electron-builder fetches the matching dist for packaging.
-electronVersion: 43.5.1
+electronVersion: 45.7.0
 
 directories:
   output: release

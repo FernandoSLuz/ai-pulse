@@ -1,3 +1,5 @@
+import { computeWinners } from "./shared/winners.js";
+export { computeWinners };
 import type { CategoryWinners, ModelRecord, RankingsSnapshot } from "./types.js";
 import { collapseVariants } from "./collapse-variants.js";
 import { getMeta, setMeta } from "./db.js";
@@ -8,34 +10,6 @@ const DEFAULT_POLL_MS = 7_200_000;
 
 export function computeBlendedPrice(input: number, output: number): number {
   return input * 0.75 + output * 0.25;
-}
-
-export function computeWinners(models: ModelRecord[]): CategoryWinners {
-  if (models.length === 0) {
-    return { overall: "", coding: "", math: "", price: "", speed: "", accessibility: "" };
-  }
-
-  // A category with no data must not crown whoever happens to sort first (AA's
-  // public leaderboard stopped publishing the coding/math composites, so those
-  // columns are legitimately empty until a keyed AA_API_KEY enriches them).
-  const topBy = (score: (m: ModelRecord) => number | null, dir: "desc" | "asc" = "desc", allowZero = false): string => {
-    let best: ModelRecord | null = null;
-    for (const m of models) {
-      const value = score(m);
-      if (value === null || !Number.isFinite(value) || value < 0 || (value === 0 && !allowZero)) continue;
-      if (!best || (dir === "desc" ? value > score(best)! : value < score(best)!)) best = m;
-    }
-    return best?.slug ?? "";
-  };
-
-  return {
-    overall: topBy((m) => m.intelligence),
-    coding: topBy((m) => m.coding),
-    math: topBy((m) => m.math),
-    price: topBy((m) => m.priceBlended, "asc", true),
-    speed: topBy((m) => m.speed),
-    accessibility: topBy((m) => m.accessibilityScore),
-  };
 }
 
 export function buildRankingsSnapshot(
@@ -56,8 +30,8 @@ export function buildRankingsSnapshot(
     variantAliases: collapsed.variantAliases,
     variantsCollapsed: collapsed.variantsCollapsed,
     health: {
-      stale: health.stale,
-      warning: health.warning,
+      stale: Boolean(getMeta("aa_error")) || health.stale,
+      warning: getMeta("aa_error") || health.warning,
       averageIntervalMs: health.averageIntervalMs,
       ageMs: health.ageMs,
     },

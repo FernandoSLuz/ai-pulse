@@ -3,8 +3,8 @@ const api = window.aiPulse;
 
 // Optional content/search integrations. Model inference never uses these keys.
 const KEY_META = {
-  AA_API_KEY: { label: "Artificial Analysis", role: "Benchmark enrichment", hint: "Public rankings already work without a key", url: "https://artificialanalysis.ai/insights" },
-  TAVILY_API_KEY: { label: "Tavily", role: "Optional web search", hint: "Search queries go to Tavily when requested", url: "https://app.tavily.com" },
+  AA_API_KEY: { label: "Artificial Analysis", role: "Optional primary ranking", hint: "The Free API replaces the primary LiveBench ranking. Suite details remain separate. Use under your account terms.", url: "https://artificialanalysis.ai/data-api" },
+  TAVILY_API_KEY: { label: "Tavily", role: "Optional web search", hint: "Only questions you explicitly mark for search are sent to Tavily. Usage may cost credits.", url: "https://app.tavily.com" },
 };
 
 let state = null;
@@ -116,9 +116,7 @@ function renderLeaderboard() {
   if (wanted && !monitors.includes(wanted)) options.push(wanted); // keep a disconnected choice visible
   if (select.dataset.options !== options.join("|")) {
     select.dataset.options = options.join("|");
-    select.innerHTML = options
-      .map((m) => `<option value="${m}">${m === "" ? "Follow the focused monitor" : m}</option>`)
-      .join("");
+    select.replaceChildren(...options.map(m => new Option(m || "Follow the focused monitor", m)));
   }
   select.value = wanted;
   el("lb-reserve-row").classList.toggle("hidden", !windowMode || state.platform !== "linux");
@@ -224,7 +222,7 @@ function showPane(name) {
 
 function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "—";
-  return bytes >= 1024 ** 3 ? (bytes / 1024 ** 3).toFixed(1) + " GB" : Math.round(bytes / 1024 ** 2) + " MB";
+  return bytes >= 1024 ** 3 ? (bytes / 1024 ** 3).toFixed(1) + " GiB" : Math.round(bytes / 1024 ** 2) + " MiB";
 }
 
 function renderLocalAI(status) {
@@ -244,9 +242,17 @@ function renderLocalAI(status) {
     }
   }
   profile.disabled = busy || localActionPending;
+  const selected = profile.value === "auto" ? status.recommendedProfile : profile.value;
+  const choice = status.profiles?.find(p => p.id === selected);
   const hw = status.hardware || {};
-  el("local-hardware").textContent = hw.memoryGB ? `${hw.memoryGB} GB RAM · ${hw.cpus || ""} CPU cores · ${status.recommendedProfile === "balanced" ? "Balanced model recommended" : "Light model recommended"}` : "Runs on your CPU. A dedicated graphics card is not required.";
-  const labels = { unconfigured: "Ready to set up", downloading: "Downloading local AI…", verifying: "Verifying the download…", starting: "Starting your model…", ready: "Your local AI is ready", degraded: "Basic curation is active", error: "Setup needs attention", stopping: "Stopping local AI…" };
+  const supported = Boolean(choice && hw.supported && choice.minRam <= status.capability?.ramBytes);
+  el("local-plan").textContent = choice
+    ? `${choice.name} · ${choice.quantization} · ${choice.license}. Estimated minimum ${formatBytes(choice.minRam)} RAM. ${choice.usage} Model ${formatBytes(choice.bytes)} + ${status.runtimeBytes ? formatBytes(status.runtimeBytes) : "a separate"} CPU runtime. Downloads only when requested.`
+    : "Basic curation recommended with current free memory. No downloads required.";
+  el("model-card").hidden = !choice;
+  el("model-card").onclick = () => { if (choice) api.openExternal(choice.source); };
+  el("local-hardware").textContent = hw.memoryGB ? `${hw.memoryGB} GiB RAM · ${hw.cpus} logical CPUs · no dedicated GPU needed` : "Reading hardware…";
+  const labels = { paused: "Local AI paused", unconfigured: "Ready to set up", downloading: "Downloading local AI…", verifying: "Verifying the download…", starting: "Starting your model…", ready: "Your local AI is ready", degraded: "Basic curation is active", error: "Setup needs attention", stopping: "Stopping local AI…" };
   el("local-status-title").textContent = labels[status.state] || status.state;
   el("local-status-detail").textContent = status.error?.message || status.error || (ready ? `${status.model?.name || "Your model"} processes summaries and chat on this computer.` : busy ? "You can keep using the radar. The download is verified before it runs." : "Set up once, then use AI without an account or a cloud model.");
   const progress = status.progress || {};
@@ -255,8 +261,12 @@ function renderLocalAI(status) {
   if (progress.totalBytes) el("local-progress").value = percent;
   else el("local-progress").removeAttribute("value");
   el("local-progress-label").textContent = progress.totalBytes && busy ? `${formatBytes(progress.downloadedBytes)} of ${formatBytes(progress.totalBytes)} · ${Math.round(percent)}%` : "";
-  el("local-install").disabled = busy || localActionPending || hw.supported === false;
-  el("local-install").textContent = ready ? "Change / repair model" : status.state === "error" ? "Retry setup" : "Set up local AI";
+  const installedChoice = choice && status.model?.id === choice.modelId && (ready || status.state === "paused");
+  el("local-install").disabled = busy || localActionPending || !supported || installedChoice;
+  el("local-toggle").classList.toggle("hidden", !status.installed || busy);
+  el("local-toggle").textContent = ready ? "Pause AI · keep files" : "Start installed AI";
+  el("local-toggle").disabled = localActionPending;
+  el("local-install").textContent = installedChoice ? "Already installed" : choice ? "Download & verify " + choice.name : "Basic curation active";
   el("local-cancel").classList.toggle("hidden", !busy);
   el("local-continue").textContent = ready ? "Open your radar →" : "Explore without AI";
   const pill = el("ai-pill");
@@ -287,7 +297,9 @@ async function setupLocalAI() {
   localActionPending = true;
   el("local-install").disabled = true;
   try {
-    const result = await api.apiPost("/api/local-ai/setup", { profile: el("local-profile").value });
+    const selected = el("local-profile").value;
+    const profile = selected === "auto" ? localAI.recommendedProfile : selected;
+    const result = await api.apiPost("/api/local-ai/setup", { profile, download: true });
     if (result.error && !result.state) throw new Error(result.error);
     renderLocalAI(result);
   } catch (error) {
@@ -430,7 +442,19 @@ let rowsTimer = null;
 
 function wireControls() {
   document.querySelectorAll("[data-pane]").forEach((button) => button.addEventListener("click", () => showPane(button.dataset.pane)));
+  el("local-profile").addEventListener("change", () => { if (localAI) renderLocalAI(localAI); });
   el("local-install").addEventListener("click", setupLocalAI);
+  el("local-toggle").addEventListener("click", async () => {
+    if (!localAI || localActionPending) return;
+    localActionPending = true;
+    renderLocalAI(localAI);
+    try {
+      const result = await api.apiPost(localAI.state === "ready" ? "/api/local-ai/pause" : "/api/local-ai/resume", {});
+      if (!result?.state) throw new Error(result?.error || "Could not update local AI.");
+      localAI = result;
+    } catch (error) { localAI = { ...localAI, error: error.message }; }
+    finally { localActionPending = false; renderLocalAI(localAI); }
+  });
   el("local-cancel").addEventListener("click", async () => {
     const result = await api.apiPost("/api/local-ai/cancel", {});
     renderLocalAI(result);

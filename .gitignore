@@ -40,3 +40,12 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Local Android test artifacts
+*.apk
+*.apks
+*.keystore
+*.jks
+*.p12
+*.gguf
+__pycache__/

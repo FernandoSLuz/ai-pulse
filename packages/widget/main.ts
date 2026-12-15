@@ -1,3 +1,15 @@
+// Never dispatch OS protocols, credentials or private addresses from feed content.
+function openPublishedLink(value: unknown) {
+  if (typeof value !== "string" || !/^https:\/\//i.test(value) || /[\s\\\u0000-\u001f]/.test(value)) return;
+  try {
+    const url = new URL(value);
+    if (!url.username && !url.password && !url.port && url.hostname.includes(".") &&
+        !/(?:\.local(?:host)?|\.internal|\.home|\.lan|\.\d+|\.)$/i.test(url.hostname)) {
+      void shell.openExternal(url.href).catch(() => undefined);
+    }
+  } catch { /* invalid link */ }
+}
+
 import { app, BrowserWindow, Tray, Menu, Notification, screen, nativeImage, shell, ipcMain } from "electron";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -139,6 +151,7 @@ function createLeaderboardWindow(): void {
     webPreferences: {
       preload: leaderboardPreload(),
       contextIsolation: true,
+      sandbox: true,
       nodeIntegration: false,
     },
   });
@@ -146,9 +159,10 @@ function createLeaderboardWindow(): void {
   // Rows and strips open links with window.open / target=_blank: hand every
   // web URL to the desktop browser instead of spawning Electron windows.
   leaderboardWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    openPublishedLink(url);
     return { action: "deny" };
   });
+  leaderboardWindow.webContents.on("will-navigate", event => event.preventDefault());
   leaderboardWindow.loadURL(leaderboardUrl());
   leaderboardWindow.once("ready-to-show", () => {
     leaderboardWindow?.show();
@@ -209,9 +223,12 @@ function createSettingsWindow(): void {
     webPreferences: {
       preload: settingsPreload(),
       contextIsolation: true,
+      sandbox: true,
       nodeIntegration: false,
     },
   });
+  settingsWindow.webContents.on("will-navigate", event => event.preventDefault());
+  settingsWindow.webContents.setWindowOpenHandler(() => ({ action:"deny" }));
   settingsWindow.loadFile(settingsHtml());
   settingsWindow.once("ready-to-show", () => settingsWindow?.show());
   settingsWindow.on("close", (e) => {
@@ -518,7 +535,7 @@ function registerIpc(): void {
   });
   ipcMain.handle("app:openExternal", (_e, url: string) => {
     // Only ever open normal web links (e.g. provider key pages).
-    if (typeof url === "string" && /^https?:\/\//i.test(url)) void shell.openExternal(url);
+    openPublishedLink(url);
   });
 
   // Proxy the server health JSON so the renderer avoids cross-origin fetches.
@@ -542,7 +559,7 @@ function registerIpc(): void {
   ipcMain.handle("api:get", async (_e, p: string) => {
     if (!allowed(p)) return { error: "forbidden" };
     try {
-      const res = await fetch(apiUrl(p), { signal: AbortSignal.timeout(8000) });
+      const res = await fetch(apiUrl(p), { redirect: "error", signal: AbortSignal.timeout(8000) });
       return await res.json();
     } catch (err) {
       return { error: (err as Error).message };
@@ -552,7 +569,7 @@ function registerIpc(): void {
   ipcMain.handle("api:put", async (_e, p: string, body: unknown) => {
     if (!allowed(p)) return { error: "forbidden" };
     try {
-      const res = await fetch(apiUrl(p), {
+      const res = await fetch(apiUrl(p), { redirect: "error",
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body ?? {}),
@@ -567,7 +584,7 @@ function registerIpc(): void {
   ipcMain.handle("api:post", async (_e, p: string, body: unknown) => {
     if (!allowed(p)) return { error: "forbidden" };
     try {
-      const res = await fetch(apiUrl(p), {
+      const res = await fetch(apiUrl(p), { redirect: "error",
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body ?? {}), signal: AbortSignal.timeout(8000),
       });

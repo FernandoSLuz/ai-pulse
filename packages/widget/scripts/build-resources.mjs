@@ -47,4 +47,9 @@ cpSync(path.join(serverDir, "config"), path.join(serverOut, "config"), { recursi
 cpSync(path.join(serverDir, "assets"), path.join(serverOut, "assets"), { recursive: true });
 cpSync(webDir, path.join(serverOut, "web"), { recursive: true });
 
+await build({
+  entryPoints: [path.join(serverDir, "src", "shared", "*.ts")],
+  outdir: path.join(serverOut, "web", "shared"),
+  format: "esm", target: "es2022", platform: "browser",
+});
 console.log("[build] app + server bundle assembled at", distDir);

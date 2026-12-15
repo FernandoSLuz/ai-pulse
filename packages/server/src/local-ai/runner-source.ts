@@ -23,7 +23,9 @@ process.stdin.on('data', (chunk) => {
   if (!input.includes('\n')) return;
   try {
     const spec = JSON.parse(input.split('\n')[0]);
-    runtime = spawn(spec.executable, spec.args, { cwd: spec.cwd, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    input = '';
+    runtime = spawn(spec.executable, spec.args, { cwd: spec.cwd, windowsHide: true,
+      env: { ...process.env, LLAMA_API_KEY: spec.apiKey }, stdio: ['ignore', 'ignore', 'pipe'] });
     runtime.stderr.pipe(process.stderr);
     runtime.once('error', (error) => process.stderr.write(error.message));
     runtime.once('close', (code) => { clearTimeout(timer); process.exit(closing ? 0 : (code || 1)); });

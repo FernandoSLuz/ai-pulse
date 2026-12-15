@@ -1,6 +1,6 @@
 {
   "name": "@ai-pulse/widget",
-  "version": "2.0.1",
+  "version": "2.1.0-rc.1",
   "productName": "AI Pulse",
   "desktopName": "ai-pulse.desktop",
   "private": true,
@@ -28,15 +28,15 @@
     "linux:uninstall": "node scripts/linux-install.mjs --uninstall"
   },
   "dependencies": {
-    "better-sqlite3": "^13.0.3",
+    "better-sqlite3": "^13.2.0",
     "dotenv": "^16.4.7",
     "electron-updater": "^6.8.9",
-    "node-notifier": "^10.0.1"
+    "node-notifier": "^12.1.0"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "electron": "43.5.1",
-    "electron-builder": "^26.15.7",
+    "electron": "45.7.0",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.1",
     "typescript": "^5.7.2"
   }

@@ -1,9 +1,11 @@
+import { getLocalAIStatus } from "../local-ai/index.js";
 import {
   buildAnalystPrompt,
   buildRulesBriefing,
-  buildAiPickPrompt,
+  readBallot,
+  usefulVotes,
   buildBatchedAiPickPrompt,
-  buildRulesAiPicks,
+  combinePicks,
 } from "./prompts.js";
 import { routeLlmJson, getAnalystStatus, type AnalystEnv, type LlmResult } from "./llm-router.js";
 import { findUpgradeCandidates } from "../my-stack.js";
@@ -44,20 +46,10 @@ function recordOutcome(result: LlmResult | null): void {
   const outcome: AnalystOutcome = {
     source: result?.provider ?? "rules",
     model: result?.model ?? null,
-    degraded: result === null,
+    degraded: result === null && ["ready", "degraded", "error"].includes(getLocalAIStatus().state),
     at: new Date().toISOString(),
   };
   setMeta("analyst_last_outcome", JSON.stringify(outcome));
-}
-
-function isPickList(value: unknown): boolean {
-  return Array.isArray(value) && value.every((item) => typeof item === "string" || (item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string"));
-}
-
-function periodPickList(value: unknown): unknown {
-  if (Array.isArray(value)) return value;
-  if (value && typeof value === "object") return (value as { picks?: unknown }).picks;
-  return undefined;
 }
 
 export function getAnalystOutcome(): AnalystOutcome | null {
@@ -94,22 +86,23 @@ export async function generateBriefing(
     upgradeCandidates,
   };
 
-  const llm = await routeLlmJson(buildAnalystPrompt(promptContext), env);
+  const llm = promptContext.diff.topNews.length ? await routeLlmJson(buildAnalystPrompt(promptContext), env) : null;
   const rules = buildRulesBriefing(promptContext);
   const data: Record<string, unknown> = llm?.data && typeof llm.data === "object"
     ? (llm.data as Record<string, unknown>)
     : (rules as unknown as Record<string, unknown>);
-  const newsById = new Map(context.topNews.map((n, i) => [`n${i + 1}`, n]));
+  const newsById = new Map(context.topNews.slice(0,5).map((n, i) => [`n${i + 1}`, n]));
   const selectedHeadline = typeof data.headlineNewsId === "string" ? newsById.get(data.headlineNewsId) : undefined;
   const selectedBreaking = Array.isArray(data.breakingNewsIds)
-    ? data.breakingNewsIds.filter((id): id is string => typeof id === "string").map((id) => newsById.get(id)).filter((n): n is NewsItem => Boolean(n)).slice(0, 3)
+    ? [...new Set(data.breakingNewsIds)].filter((id): id is string => typeof id === "string").map((id) => newsById.get(id)).filter((n): n is NewsItem => Boolean(n) && n !== selectedHeadline).slice(0, 3)
     : [];
 
   const accepted = llm && (selectedHeadline || selectedBreaking.length > 0) ? llm : null;
   recordOutcome(accepted);
   return saveBriefing({
     headline: selectedHeadline ? `${selectedHeadline.title} (${selectedHeadline.source})` : rules.headline,
-    breaking: selectedBreaking.length ? selectedBreaking.map((n) => `${n.title} (${n.source})`) : rules.breaking,
+    breaking: selectedBreaking.length ? selectedBreaking.map((n) => `${n.title} (${n.source})`) :
+      rules.breaking.filter(title => !selectedHeadline || title !== `${selectedHeadline.title} (${selectedHeadline.source})`),
     watchList: rules.watchList,
     newModels: rules.newModels,
     yourStack: rules.yourStack,
@@ -120,107 +113,43 @@ export async function generateBriefing(
   });
 }
 
-function normalizePicks(
-  raw: unknown,
-  idSet: Set<string>,
-  candidates: NewsItem[],
-  aliases?: Map<string, string>,
-): { id: string; reason: string }[] {
-  if (!Array.isArray(raw)) return buildRulesAiPicks(candidates);
-  if (raw.length === 0) return [];
-  const picks = (raw as (string | { id?: string; reason?: string })[])
-      .map((p) => {
-        const id = typeof p === "string" ? p : p.id;
-        return { id: id ? (aliases?.get(String(id)) ?? String(id)) : "" };
-      })
-      .filter((p) => p.id && idSet.has(p.id))
-      .map((p) => {
-        const candidate = candidates.find((item) => item.id === p.id);
-        const reason = candidate?.category === "releases"
-          ? "Notable release or launch signal"
-          : candidate?.category === "benchmarks"
-            ? "Benchmark or leaderboard movement"
-            : "High-relevance AI development";
-        return { id: p.id, reason };
-      })
-      .slice(0, 8);
-  return picks.length ? picks : buildRulesAiPicks(candidates);
-}
-
 export async function curateAiPicks(period: NewsPeriod, env: AnalystEnv): Promise<NewsItem[]> {
-  const candidates = getNews(40, "all", period, "all");
-  if (candidates.length === 0) {
-    clearAiPicksForPeriod(period);
-    return [];
-  }
-
-  const aliases = new Map<string, string>();
-  const prompt = buildAiPickPrompt(
-    period,
-    candidates.map((n, i) => ({
-      id: `n${i + 1}`,
-      title: n.title,
-      source: n.source,
-      score: n.relevanceScore,
-      summary: n.summary.slice(0, 160),
-    })),
-  );
-  candidates.forEach((n, i) => aliases.set(`n${i + 1}`, n.id));
-
-  const llm = await routeLlmJson(prompt, env);
-  recordOutcome(llm && isPickList(llm.data?.picks) ? llm : null);
-  const idSet = new Set(candidates.map((c) => c.id));
-  const picks = normalizePicks(llm?.data?.picks, idSet, candidates, aliases);
-
-  clearAiPicksForPeriod(period);
-  setAiPicks(picks.map((p) => ({ ...p, period })));
-  return getNews(20, "all", period, "ai_pick");
+  return (await curateAiPicksAllPeriods([period], env))[period];
 }
 
-/** One LLM call for all periods — avoids 5× token burn / rate-limit spam. */
+/** One local call for all periods. Only original titles and URLs reach readers. */
 export async function curateAiPicksAllPeriods(
   periods: NewsPeriod[],
   env: AnalystEnv,
 ): Promise<Record<string, NewsItem[]>> {
-  const byPeriod: Record<string, NewsItem[]> = {};
-  const candidateMap: Record<string, { id: string; title: string; source: string; score: number; summary: string }[]> =
-    {};
   const aliases = new Map<string, string>();
-  let nextId = 1;
+  const groups = Object.fromEntries(periods.map(period => {
+    const top = getNews(40, "all", period, "all")
+      .sort((a, b) => b.relevanceScore - a.relevanceScore).slice(0, 20);
+    return [period, top.map(n => {
+      const id = aliases.get(n.id) ?? "n" + (aliases.size + 1);
+      aliases.set(n.id, id);
+      return { id, title: n.title, source: n.source, score: n.relevanceScore };
+    })];
+  }));
+  // The 0.8B model missed all eight positives in our 20-item stress case.
+  // Give it a small cross-section. Rules still evaluate the full news windows.
+  const compact = ["compact", "light"].includes(getLocalAIStatus().profile);
+  const ballot = buildBatchedAiPickPrompt(groups, compact ? 4 : 20);
+  const llm = ballot.ids.length ? await routeLlmJson(ballot, env) : null;
+  const votes = usefulVotes(readBallot(llm?.data, ballot), ballot);
+  recordOutcome(votes ? llm : null);
+  const selected = votes ? new Set([...aliases].filter(([, id]) => votes.has(id)).map(([real]) => real)) : null;
+  const byPeriod: Record<string, NewsItem[]> = {};
 
   for (const period of periods) {
-    const candidates = getNews(12, "all", period, "all");
-    candidateMap[period] = candidates.map((n) => ({
-      id: aliases.get(n.id) ?? (() => { const id = `n${nextId++}`; aliases.set(n.id, id); return id; })(),
-      title: n.title,
-      source: n.source,
-      score: n.relevanceScore,
-      summary: n.summary.slice(0, 80),
-    }));
-  }
-
-  const llm = await routeLlmJson(buildBatchedAiPickPrompt(candidateMap), env);
-  const root = llm?.data?.periods;
-  const picksRoot = root && typeof root === "object" && !Array.isArray(root) ? root as Record<string, unknown> : {};
-  const isBatchShape = periods.every((period) => !candidateMap[period].length || isPickList(periodPickList(picksRoot[period])));
-  recordOutcome(llm && isBatchShape ? llm : null);
-
-  for (const period of periods) {
-    const candidates = getNews(20, "all", period, "all");
-    if (candidates.length === 0) {
-      clearAiPicksForPeriod(period);
-      byPeriod[period] = [];
-      continue;
-    }
-    const idSet = new Set(candidates.map((c) => c.id));
-    const reverseAliases = new Map([...aliases.entries()].map(([real, short]) => [short, real]));
-    const periodPicks = periodPickList(picksRoot[period]) ?? (llm?.data as { picks?: unknown })?.picks;
-    const picks = normalizePicks(periodPicks, idSet, candidates, reverseAliases);
+    // Re-read after inference in case a feed was muted or the window moved.
+    const current = getNews(40, "all", period, "all").sort((a, b) => b.relevanceScore - a.relevanceScore);
+    const picks = combinePicks(current, selected);
     clearAiPicksForPeriod(period);
-    setAiPicks(picks.map((p) => ({ ...p, period })));
+    setAiPicks(picks.map(pick => ({ ...pick, period })));
     byPeriod[period] = getNews(20, "all", period, "ai_pick");
   }
-
   return byPeriod;
 }
 

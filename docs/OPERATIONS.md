@@ -1,6 +1,6 @@
 # Operating AI Pulse (runbook)
 
-The Electron desktop app is the single control surface for AI Pulse. It supervises the background server, shows the tray and Settings window, and hosts the docked leaderboard. This runbook covers the everyday operational tasks.
+This runbook covers the Electron desktop app. For the independent Android app see [configuration](CONFIGURATION.md). It supervises the background server, shows the tray and Settings window, and hosts the docked leaderboard.
 
 ## Tray menu
 
@@ -58,7 +58,7 @@ Everything lives under the app's `userData` folder. On Windows that is `%APPDATA
 
 Notes:
 
-- `config.json` is the **only** place you edit the local AI profile and optional integration tokens. Edit them from **Settings → Local AI** and **Settings → Connections**.
+- Configure optional integrations in **Settings → Connections** and choose a model under **Settings → Local AI** or **Sources → Local AI**. Protect the plaintext preferences file and private database.
 - `server.log` captures server stdout/stderr and is rotated at **5 MB**.
 
 ### Open the logs
@@ -95,13 +95,13 @@ The server serves the content dashboard (news, benchmarks, videos, chat, briefin
 http://localhost:3847
 ```
 
-The dashboard is a content view only. Its settings gear redirects back into the desktop app via the `aipulse://` deep link (with an in-browser fallback drawer if the app isn't installed).
+The dashboard manages content preferences under **Sources**. Its desktop settings gear redirects back into the desktop app via the `aipulse://` deep link (with an in-browser fallback drawer if the app isn't installed).
 
-The server binds to `127.0.0.1` only. To reach it from another device on your LAN, run it with `AI_PULSE_BIND_HOST=0.0.0.0` (see [CONFIGURATION.md](./CONFIGURATION.md#network)).
+Keep the service on loopback. It has no authentication for external clients. The Android app runs independently and uses **Sources → Move links** for explicit transfers. See [network settings](CONFIGURATION.md#network).
 
 ## Updating
 
-AI Pulse checks GitHub Releases for a newer version on startup and every few hours. Nothing installs on its own:
+Supported, published desktop packages check GitHub Releases for updates. The local test archives and Android APKs are separate from the published update channel. Nothing installs on its own:
 
 - When an update is found you get a tray/notification hint, and **Settings → Updates** shows it.
 - Click **Download & install** to fetch it, then **Restart & install** to apply. You can also **Check for updates** manually there.

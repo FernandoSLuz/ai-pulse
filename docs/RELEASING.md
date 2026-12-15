@@ -1,6 +1,10 @@
 # Releasing
 
-AI Pulse ships as native Windows (x64), macOS (Intel x64 and Apple Silicon arm64), and Linux x64 packages. GitHub Actions builds every platform first and publishes one release only after all platform jobs succeed. You cut a release by pushing a **semantic version tag** — CI does the rest.
+The published desktop release matrix covers native Windows (x64), macOS (Intel x64 and Apple Silicon arm64), and Linux x64 packages. GitHub Actions builds every platform first and publishes one release only after all platform jobs succeed. You cut a release by pushing a **semantic version tag** — CI does the rest.
+
+## Local candidate builds
+
+A local build does not imply a release. See [installation](INSTALL.md) for the offline-capable Android APKs and the six desktop test artifacts. Android, portable Windows ARM64 and Linux ARM64 are outside the publishing workflow. Do not upload disposable-certificate APKs. A production signing identity, a supported upgrade path and physical-device validation need a separate release decision.
 
 ## Version tags
 
@@ -17,8 +21,8 @@ The tag also decides which Linux packages are built: every tag gets an **AppImag
 
 ## Publishing a release
 
-1. Bump the versions in all three `package.json` files (root, `packages/server`, and `packages/widget`) so the shipped version matches the tag.
-2. Run the manual `build-installer.yml` workflow and review every platform artifact.
+1. Bump the versions in all three `package.json` files (root, `packages/server`, and `packages/widget`) and refresh the lockfile so the shipped version matches the tag. The Android version name uses the root value. The version code reserves two digits each for minor, patch and RC number, with 99 for stable. Run the ordering regression in `npm run test:android`.
+2. When authorized to upload CI artifacts, run the manual `build-installer.yml` workflow and review every platform artifact.
 3. Only after Fernando explicitly approves, create and push the tag. `release.yml` builds Windows, macOS, and Linux assets on native runners, then publishes all sets of assets in one final job after every build succeeds.
 
 ### Release candidate
@@ -45,7 +49,7 @@ Three workflows run in GitHub Actions:
 
 | Workflow | Trigger | Runner | What it does |
 | --- | --- | --- | --- |
-| `ci.yml` | Push / PR to `main` | Ubuntu + Windows + macOS | Builds and smoke-tests the app on each desktop platform, including Node-API/better-sqlite3 under Node and Electron; the Ubuntu job also boots the bundled server and asserts `GET /api/health`. The platform matrix packages Windows x64, macOS x64/arm64, and Linux x64 without publishing. |
+| `ci.yml` | Push / PR to `main` | Ubuntu + Windows + macOS | Builds and smoke-tests the app on each desktop platform, including Node-API/better-sqlite3 under Node and Electron; the Ubuntu job also tests the dashboard and Java transport, boots the bundled server and asserts `GET /api/health`. The platform matrix packages Windows x64, macOS x64/arm64, and Linux x64 without publishing. |
 | `release.yml` | Push of a `v*` tag | Windows + macOS + Ubuntu | Builds Windows x64 NSIS, macOS x64/arm64 DMG+ZIP, and Linux x64 AppImage/deb/rpm (plus pacman on final tags), then publishes only from the all-green `publish` job. |
 | `build-installer.yml` | Manual (`workflow_dispatch`) | Windows + macOS + Ubuntu matrix | Builds the same platform installers without publishing, as workflow artifacts. |
 
@@ -98,7 +102,7 @@ Code signing and notarization are **not configured**. Windows and macOS builds a
 
 esbuild bundles the server into a single ESM file (`dist/server/index.mjs`), with `better-sqlite3` and `node-notifier` marked external. `asar` is disabled so those native/optional modules resolve via `node_modules`.
 
-The toolchain is Electron 43, electron-builder 26, and `better-sqlite3` 13 on Node >= 22.14. Node-API removes Electron ABI coupling, but native modules remain architecture-specific; this is why macOS builds run once on Intel and once on Apple Silicon, and why this release matrix intentionally publishes Linux x64 only until a native Linux arm64 build lane is available. The bundled llama.cpp b11474 CPU assets are likewise selected by OS and architecture and are verified by SHA-256 before first use. Electron >= 42 no longer downloads its binary during `npm install`, which is why every workflow runs `npx install-electron` right after `npm ci`.
+The local RC uses Electron 45, electron-builder 26 and `better-sqlite3` 13. Use the Node versions declared by `engines`. Node-API removes Electron ABI coupling, but native modules remain architecture-specific; this is why macOS builds run once on Intel and once on Apple Silicon, and why this release matrix intentionally publishes Linux x64 only until a native Linux arm64 build lane is available. Desktop llama.cpp assets are downloaded during explicit setup and verified against the platform-specific catalog. The ARM64 APK bundles selected runtime libraries, without a model. Electron >= 42 no longer downloads its binary during `npm install`, which is why every workflow runs `npx install-electron` right after `npm ci`.
 
 The release gate must retain the native smoke checks for `better-sqlite3` under both
 Node and Electron, the bundled server health check, and a real package build for

@@ -1,122 +1,82 @@
 # Configuration
 
-In the packaged app, **all settings and optional integration tokens live in the app's Settings window** — there is no `.env` file to edit. AI analysis and chat run locally through the configured GGUF runtime.
+The dashboard works without accounts, model downloads or a paid service. The desktop gear opens native settings. Android has its own preferences under **Sources** and can run without a desktop.
 
-> The dev-only `.env` workflow is described at the end, under [Developer environment variables](#developer-environment-variables).
+## News and updates
 
-## Where your configuration lives
+Use **Sources → News feeds** to enable or mute individual publications. Review the last check and most recent dated item there. A successful check can return zero relevant stories. **News** filters by publisher, date range and topic. The Portuguese option covers the feeds explicitly identified as Brazilian, not an automatic language detector. Labels ending in “(press)” identify an aggregated press search about a lab. Follow the article to confirm an announcement.
 
-The packaged app keeps everything under Electron's `userData` directory. On Windows that resolves to `%APPDATA%\AI Pulse`, on macOS to `~/Library/Application Support/AI Pulse`, and on Linux to `~/.config/AI Pulse`.
+Desktop checks benchmarks every 2 hours, news every 20 minutes and creator feeds every 30 minutes by default. The **Sources** control pauses future scheduled content checks. Already started requests may finish. Manually refresh a section when desired. Application updates, optional web search and opening external links are separate actions.
 
-| What | Windows | macOS | Linux | Notes |
-| --- | --- | --- | --- | --- |
-| Preferences, local AI profile, and optional tokens | `%APPDATA%\AI Pulse\config.json` | `~/Library/Application Support/AI Pulse/config.json` | `~/.config/AI Pulse/config.json` | The app is the only place you edit this. |
-| SQLite database | `%APPDATA%\AI Pulse\data\ai-pulse.db` | `~/Library/Application Support/AI Pulse/data/ai-pulse.db` | `~/.config/AI Pulse/data/ai-pulse.db` | Directory overridable via `AI_PULSE_DATA_DIR`. |
-| Server logs | `%APPDATA%\AI Pulse\logs\server.log` | `~/Library/Application Support/AI Pulse/logs/server.log` | `~/.config/AI Pulse/logs/server.log` | Rotated at 5 MB. |
-| Updater log | `%APPDATA%\AI Pulse\logs\updater.log` | `~/Library/Application Support/AI Pulse/logs/updater.log` | `~/.config/AI Pulse/logs/updater.log` | electron-updater output. |
+Android starts in manual mode. **Overview → Refresh all** contacts the selected public sources, including the benchmark files. Automatic updates are optional. When enabled, the foreground app checks whether the same intervals have elapsed on resume and every ten minutes. Leave it open until the refresh ends. Android has no background polling service. A first launch without a connection has no saved articles or scores.
 
-On Linux the app also writes a few desktop-integration files outside `userData` (`ai-pulse.desktop`, the icon, and the XDG autostart entry) — see [INSTALL.md](./INSTALL.md#what-the-app-sets-up-on-linux).
+## Profiles, posts and channels
 
-## Optional integrations
+1. Open **Sources**. Choose a network for a handle or paste a full public HTTPS address. Choose a creator or company. A label is optional.
+2. **Test** shows whether the app can read a feed or only validate the address. Open a link yourself to confirm a private or login-gated account. A valid URL alone proves neither identity nor availability.
+3. Save the entry. Use **Connect feed** on a supported bookmark to request updates, **Mute** to hide and stop polling, **Enable** to resume, or **Remove** to forget the entry. Removed built-ins can be restored. Custom entries must be added again. The same channel identity cannot occupy both collections.
 
-Add these in **Settings → Connections**. No AI provider key is required.
+| Network | A saved profile | Individual content |
+| --- | --- | --- |
+| YouTube | Public Atom with an exact `UC…` ID, channel URL, official feed URL or a known handle. Other handles remain links. | A supported video URL can open the privacy-enhanced player on desktop. |
+| Bluesky | A full handle such as `@simonwillison.net` can use the public author feed, with replies and reposts filtered. | A post opens at Bluesky. |
+| TikTok | Direct profile link | A canonical `/@name/video/ID` URL can open the desktop player. Short redirects are unsupported. |
+| X, Instagram, Threads | Direct profile link | Supported status, post or reel paths open externally. |
+| LinkedIn, GitHub | Public person or organization links where recognized | Use the original site for other content. |
 
-Artificial Analysis, LiveBench, and SWE-bench Verified load automatically without
-tokens or accounts. In the dashboard, use **Benchmarks → Source** to switch between
-their independent leaderboards. An internet connection is needed to refresh data;
-the last successful results remain cached locally.
+Desktop players load only after a click and contact the provider at that point. It can see the IP address and browser metadata. Close the player to remove its frame. Playback may depend on permissions, cookies, region, login or the publisher. The external link stays available. Android never loads third-party frames.
 
-| Provider | Powers | Get a key | Required? |
-| --- | --- | --- | --- |
-| Artificial Analysis (`AA_API_KEY`) | Benchmark enrichment (rankings work without it) | https://artificialanalysis.ai/insights | Optional |
-| Tavily (`TAVILY_API_KEY`) | Web search only | https://app.tavily.com | Optional |
+**Discover** includes the reason, language, network and access mode for each recommendation. Archives are identified. **Move links** copies the enabled public addresses, names and collection as JSON. The receiving app also accepts one HTTPS address per line. Review before importing. Invalid input rejects the entire change. Duplicates are skipped. Existing preferences remain in place. The limit is 150 entries or 48,000 UTF-8 bytes per import and 100 custom entries in the library. Imported links start without automatic subscriptions. Sharing this text can disclose personal interests.
 
-Notes on the optional keys:
+## Comparing results
 
-- **Artificial Analysis** is *not* required for rankings: AI Pulse reads the public leaderboard directly. The keyed `/free` endpoint only enriches rows (composite coding/math indexes) and is skipped quietly when the key is missing or rejected.
-- **Chat web search** uses **Tavily** when configured; it is not a model provider.
+Choose **Sources → Frontier labs** to include or exclude teams from **My labs**. **All labs** still shows unrecognized configurations. Pick a source and an evaluation in **Models**. Compare the same suite, version, metric, operating mode and coverage. The weights in the LiveBench table come from the selected release. Read [sources and methodology](RESEARCH.md) for exclusions and limits. The desktop stack advisor uses the active ranking family. If the source changes, review the selected stack.
 
 ## Local AI setup
 
-AI curation and chat use the selected local GGUF through llama-server. Light is
-Qwen3.5 0.8B Q4 (minimum 4 GiB RAM) and Balanced is Qwen3 1.7B Q8_0
-(minimum 8 GiB RAM). Automatic selection recommends Light below 16 GiB to
-leave room for the OS and other apps. First setup detects RAM,
-offers both profiles, downloads the model and pinned CPU runtime with progress
-and hash verification, and supports cancellation. If no model is ready,
-deterministic rules remain available; the app never switches to a cloud model.
+**Sources → Local AI** displays file sizes, choices and the recommendation for available memory. Desktop also has **Settings → Local AI**. Use basic mode when memory is tight. No cloud model takes over if setup fails. Questions such as “Who leads overall on LiveBench?” use saved facts. Generated prose may be wrong.
 
-## Settings window sections
+| Profile | Weights | Planning estimate | Platforms |
+| --- | --- | --- | --- |
+| Qwen3.5 0.8B | Q4_K_M · 532,517,120 bytes | ≥4 GiB total, ≥1.5 GiB available | Desktop and Android ARM64 |
+| Qwen3.5 2B | Q4_K_M · 1,280,835,840 bytes | ≥8 GiB total, ≥3 GiB available | Desktop and Android ARM64 |
+| LFM3 1.7B | Q4_K_M · 1,099,627,808 bytes | ≥6 GiB total, plan for 3 GiB available | Desktop, experimental and subject to commercial limits |
 
-The Settings window is organized into these sections:
+All profiles use the CPU and require **zero dedicated VRAM**. The thresholds guide selection, they do not guarantee the OS will keep a process alive. A phone with 8 GB advertised can report less than 8 GiB usable. See [measurements and errors](VERIFICATION.md).
 
-- **Connections** — all API keys.
-- **Desktop leaderboard** — on Linux a **Mode** switch: *Bar panel* (default on Omarchy; the leaderboard opens from the bar widget and nothing moves) or *Floating window* (show/hide, dock side, **monitor**, rows, and an opt-in "keep tiled windows beside the widget"). The monitor choice and the gaps are written as Hyprland rules into `~/.config/hypr/ai-pulse-dock.lua`; because a monitor is decided when the window maps, changing it reopens the leaderboard. **Always-on-top is Windows-only**: on Hyprland the compositor owns stacking, so the shipped Hyprland rule floats, pins, and docks the window instead (see [INSTALL.md](./INSTALL.md#6-omarchy-integration-optional)).
-- **Startup & service** — Start on login (Windows: an `HKCU` Run entry; Linux: `~/.config/autostart/ai-pulse.desktop`), Start hidden in tray, Server port, and Restart / Stop / Start.
-- **Preferences** — primary model, provider, priority weights (coding / reasoning / speed / cost), budget tier, and notes (the upgrade advisor formerly known as the web "My Stack").
-- **Notifications** — breaking news, new models & leader changes, upgrade suggestions.
-- **AI curation health** — live provider status and last outcome.
+Desktop setup explicitly requests a GGUF and an OS/architecture-specific llama.cpp runtime. Allow space for the model, temporary files and expanded runtime. The app verifies lengths and SHA-256 before promotion. Cancel and retry to resume supported downloads. Startup can reuse a verified install. Legacy Light and Balanced profiles remain readable.
 
-## News feeds, company channels, and `tier`
+On ARM64 Android, obtain the exact [0.8B file listing](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0) or [2B file listing](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/tree/f6d5376be1edb4d416d56da11e5397a961aca8ae). Choose the Q4_K_M GGUF for the selected profile, then **Import GGUF** in the app. The system document picker grants access to that file. A private second copy is created and checked against [the pinned catalog](../packages/server/src/shared/models.ts). Keep enough free storage for both copies. An incorrect file is rejected before replacing the private model. The Basic APK has no model runtime.
 
-`packages/server/config/sources.json` is **reread on every poll cycle** (RSS ~20 min, YouTube ~30 min). Adding a feed or channel does not require a code change or a server restart. There is no schema validation: broken JSON means that source silently returns nothing.
+## Optional integrations on desktop
 
-| Array | Purpose |
+**Settings → Connections** stores optional tokens locally. The app passes them to the service. Treat the profile as sensitive. The JSON preferences file is plaintext. Do not share it, add credentials to source control or copy a database to transfer links.
+
+| Setting | Effect |
 | --- | --- |
-| `feeds` | RSS/Atom news sources. Each item is `{ url, source, tier }`. |
-| `youtubeChannels` | Independent creator channels shown in the **Creators** panel. `{ name, handle, channelId }`. |
-| `companyChannels` | Official lab/company channels shown in the **Companies** panel. Same shape as `youtubeChannels`. |
+| `AA_API_KEY` | Selects the [Artificial Analysis Free API](https://artificialanalysis.ai/data-api) as primary ranking under the account's terms. LiveBench and the historical table remain separate. No scraping. |
+| `AI_PULSE_RANKING_SOURCE=livebench` | Standalone override for a key-free primary ranking. |
+| `TAVILY_API_KEY` | Enables an explicit, per-message [Tavily search](https://docs.tavily.com/documentation/api-reference/endpoint/search). The current query, up to 400 characters, leaves the device. History is excluded. Requests may consume quota or incur a charge. |
 
-`tier` is **not** a relevance score. It only decides which story wins when two headlines are treated as the same cluster (48h window + Jaccard ≥ 0.55): **the smaller number wins**. Defaults to 99 if omitted.
+## Files and service
 
-| `tier` | Meaning |
+| System | Desktop profile |
 | --- | --- |
-| 1 | Official lab/blog/changelog |
-| 2 | Press and Google News queries |
-| 3 | Community (HN, Reddit, …) |
+| Windows | `%APPDATA%\AI Pulse` |
+| Linux | `~/.config/AI Pulse` or the active XDG config directory |
+| macOS | `~/Library/Application Support/AI Pulse` |
+| Android | Private app storage and IndexedDB under the internal app origin |
 
-New feed URLs must be verified with a real GET (HTTP 200 + parseable RSS/Atom + at least one item in the last 90 days) before they enter this file. YouTube `channelId` values come from `youtube.com/@handle` (`"externalId":"UC…"`), never guessed.
-
-The dashboard's **Videos → Add channel** flow accepts a YouTube username,
-`@username`, a channel URL, or a channel ID. Choose **Creators** or
-**Companies**; the selection is stored in local SQLite and the server validates
-the channel's public RSS feed before using it. No YouTube API key is required.
-The feed must have a valid response and at least one item from the last 90 days.
-A channel cannot currently be saved under both kinds because the video schema
-uses one kind per channel identity.
-
-## Omarchy theme
-
-On **Omarchy** the dashboard and the desktop leaderboard follow the active system theme. The server reads `~/.local/state/omarchy/current/theme/colors.toml`, maps its colors onto the CSS variables in `packages/web/styles.css`, and serves the result as `GET /theme.css`, which both pages link. It also:
-
-- exposes `GET /api/theme` (the resolved palette) and `POST /api/theme/reload` (force a re-read — the `ai-pulse-theme-set` hook installed by `npm run linux:install` calls it on every theme switch);
-- watches the theme directory and pushes a `{type:"theme"}` WebSocket message so open pages recolor **without a reload**.
-
-Set `OMARCHY_THEME_COLORS` to point at a different palette file. When the file doesn't exist (Windows, or a non-Omarchy Linux desktop) the stylesheet is simply empty and the built-in look applies unchanged.
+Desktop paths below the profile include `config.json`, `data/ai-pulse.db`, `logs/server.log` and `logs/updater.log`. For startup, port, notifications, monitor, docking and service controls see [operations](OPERATIONS.md).
 
 ## Network
 
-The server binds **`127.0.0.1`** by default, so nothing else on your LAN can reach it; set `AI_PULSE_BIND_HOST=0.0.0.0` to expose it. CORS is restricted to the server's own origins either way. It shuts down cleanly on `SIGTERM`/`SIGINT` (SQLite is checkpointed first), and `GET /api/health` identifies itself with `app: "ai-pulse"`, `version`, and `pid` — the desktop supervisor only adopts an already-running listener on the port if it answers that way.
+The service defaults to `127.0.0.1:3847`. Keep it on loopback. It has no multi-user authentication. `AI_PULSE_BIND_HOST` is an advanced override and exposing the port can disclose local data. Android needs no LAN listener, tunnel or shared secret. See [architecture](ARCHITECTURE.md).
 
-## Developer environment variables
+## Omarchy theme
 
-For **local development** only, running the server standalone reads a `.env` file — see [`.env.example`](../.env.example). The lookup order is `$AI_PULSE_ENV_FILE` ▸ `$AI_PULSE_RESOURCE_DIR/.env` ▸ `./.env` ▸ the repo root. The packaged app does **not** use `.env`; it injects config from `config.json` instead.
+The optional integration follows `~/.local/state/omarchy/current/theme/colors.toml`. Set `OMARCHY_THEME_COLORS` to use another palette. The server serves `/theme.css`, exposes `GET /api/theme` and handles `POST /api/theme/reload`. A missing theme falls back to built-in colors.
 
-> Running the desktop app **unpackaged from a source checkout** (`npm run app`) may seed optional integration tokens from the repo-root `.env` into `config.json` **once**, on first run — it never overwrites saved settings. Packaged builds ignore `.env` entirely; local model setup is managed by the first-run flow.
+## Developer environment
 
-The server honors these environment variables:
-
-| Variable | Purpose |
-| --- | --- |
-| `PORT` | Selects the server port (default `3847`, configurable in Settings). |
-| `AI_PULSE_DATA_DIR` | Directory for the SQLite database. |
-| `AI_PULSE_RESOURCE_DIR` | Packaged server resources (`config/`, `assets/`). |
-| `AI_PULSE_WEB_DIR` | The web dashboard directory served by the server. |
-| `AI_PULSE_BIND_HOST` | Interface to listen on. Default `127.0.0.1` (local only); `0.0.0.0` exposes the server to your LAN. |
-| `AI_PULSE_ENV_FILE` | Explicit path of the `.env` file to load (dev only). |
-| `AI_PULSE_VERSION` | Set by the desktop app when it spawns the server; reported by `GET /api/health`. |
-| `OMARCHY_THEME_COLORS` | Linux/Omarchy: path of the `colors.toml` used to build `/theme.css` (default `~/.local/state/omarchy/current/theme/colors.toml`). |
-
-## Where your keys go
-
-Your keys are stored **locally** in `config.json` and injected into the server process's environment. They are **never sent anywhere except the provider APIs** you configured them for.
+See [the blank template](../.env.example). Standalone settings include `PORT`, `AI_PULSE_DATA_DIR`, `AI_PULSE_WEB_DIR`, `AI_PULSE_RESOURCE_DIR`, `AI_PULSE_VERSION`, `AA_POLL_INTERVAL_MS`, `RSS_POLL_INTERVAL_MS` and `YT_POLL_INTERVAL_MS`. Keep positive intervals appropriate to upstream limits. Use the process environment for sensitive values. Development mode supports `AI_PULSE_ENV_FILE` and legacy dotenv lookup. An unpackaged desktop app can seed missing settings on first use. Packaged builds read the user profile.

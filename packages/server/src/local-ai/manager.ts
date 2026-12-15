@@ -38,7 +38,7 @@ function directories() {
   };
 }
 const capability = {
-  ramBytes: os.totalmem(), cpuCores: os.availableParallelism(), recommendedProfile: chooseProfile(os.totalmem()),
+  ramBytes: os.totalmem(), cpuCores: os.availableParallelism(), recommendedProfile: chooseProfile(os.totalmem(), os.freemem()),
 };
 let status: LocalAiStatus = {
   state: "unconfigured", profile: capability.recommendedProfile, model: null, runtime: null,
@@ -54,7 +54,7 @@ let initializing: Promise<LocalAiStatus> | null = null;
 let initAbort: AbortController | null = null;
 let endpoint: string | null = null;
 let apiKey = "";
-let stderrTail = "";
+
 let stopping = false;
 
 export function getLocalAIStatus(): LocalAiStatus { return structuredClone(status); }
@@ -126,6 +126,10 @@ async function download(url: string, destination: string, sha: string, expectedS
   setProgress(phase, done, total);
   const progress = new Transform({ transform(chunk: Buffer, _encoding, callback) {
     done += chunk.length;
+    if (done > (expectedSize ?? 256 * 1024 ** 2)) {
+      callback(new Error("Download exceeded the expected size."));
+      return;
+    }
     setProgress(phase, done, total);
     callback(null, chunk);
   } });
@@ -182,7 +186,7 @@ async function installRuntime(spec: LocalAiRuntimeSpec, signal: AbortSignal): Pr
   const { runtime } = directories();
   await checkDisk(runtime, 512 * 1024 ** 2);
   const archive = path.join(runtime, `${spec.version}.${spec.archive}`);
-  if (!await validFile(archive, undefined, spec.sha256, signal)) await download(spec.url, archive, spec.sha256, undefined, signal, "runtime");
+  if (!await validFile(archive, spec.sizeBytes, spec.sha256, signal)) await download(spec.url, archive, spec.sha256, spec.sizeBytes, signal, "runtime");
   const stage = path.join(runtime, `.staging-${process.pid}`);
   await rm(stage, { recursive: true, force: true });
   await mkdir(stage, { recursive: true });
@@ -264,37 +268,40 @@ export function startLocalAI(): Promise<LocalAiStatus> {
       checkAbort(signal);
       apiKey = randomBytes(32).toString("hex");
       endpoint = `http://127.0.0.1:${port}`;
-      stderrTail = "";
       status = { ...status, state: "starting", error: null, progress: null };
       const args = [
-        "--model", model.path, "--host", "127.0.0.1", "--port", String(port), "--api-key", apiKey,
+        "--model", model.path, "--host", "127.0.0.1", "--port", String(port),
         "--alias", model.id, "--ctx-size", "4096", "--parallel", "1", "--n-gpu-layers", "0",
         "--threads", String(Math.max(1, Math.min(6, capability.cpuCores - 1))),
         "--jinja", "--reasoning-budget", "0",
       ];
+      // Do not propagate integration credentials or unrelated llama overrides
+      // to the subprocess. The per-boot loopback secret travels over stdin.
+      const runtimeEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+        /^(HOME|USERPROFILE|SystemRoot|SystemDrive|WINDIR|PATH|TEMP|TMP|TMPDIR|APPDATA|LOCALAPPDATA|LANG|LC_ALL)$/i.test(name)));
       const current = spawn(process.execPath, ["-e", LOCAL_RUNNER_SOURCE], {
         windowsHide: true, stdio: ["pipe", "ignore", "pipe"],
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        env: { ...runtimeEnv, ELECTRON_RUN_AS_NODE: "1" },
       });
       child = current;
       current.stdin.on("error", () => undefined);
-      current.stdin.write(JSON.stringify({ executable: runtime.path, args, cwd: path.dirname(runtime.path) }) + "\n");
-      current.stderr?.on("data", (data: Buffer) => { stderrTail = (stderrTail + data.toString()).slice(-2500); });
-      current.once("error", (error) => { stderrTail = error.message; });
+      current.stdin.write(JSON.stringify({ executable: runtime.path, args, apiKey, cwd: path.dirname(runtime.path) }) + "\n");
+      current.stderr?.resume();
+      current.once("error", () => errorStatus("spawn_failed", new Error("Could not start the local runtime.")));
       childClosed = new Promise((resolve) => current.once("close", (code) => {
         if (child === current) {
           child = null;
           endpoint = null;
-          if (!stopping) errorStatus("runtime_exited", new Error(`The local model stopped (${code ?? "spawn failed"}). Retry setup. ${stderrTail.slice(-500)}`));
+          if (!stopping) errorStatus("runtime_exited", new Error(`The local model stopped (${code ?? "spawn failed"}). Retry setup.`));
         }
         resolve();
       }));
       const deadline = Date.now() + 90_000;
       while (Date.now() < deadline) {
         checkAbort(signal);
-        if (child !== current) throw new Error(`The local model could not start. ${stderrTail.slice(-500)}`);
+        if (child !== current) throw new Error(`The local model could not start. Check the runtime and available memory.`);
         try {
-          const response = await fetch(`http://127.0.0.1:${port}/v1/models`, {
+          const response = await fetch(`http://127.0.0.1:${port}/v1/models`, { redirect:"error",
             headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
           });
           const payload = response.ok ? await response.json() as { data?: { id: string }[] } : null;
@@ -305,7 +312,7 @@ export function startLocalAI(): Promise<LocalAiStatus> {
         } catch { checkAbort(signal); }
         await delay(300, signal);
       }
-      throw new Error(`The model did not start within 90 seconds. Try the light profile. ${stderrTail.slice(-350)}`);
+      throw new Error(`The model did not start within 90 seconds. Try the compact profile.`);
     } catch (error) {
       await terminateChild();
       if (signal.aborted) throw signal.reason;
@@ -319,6 +326,9 @@ export function startLocalAI(): Promise<LocalAiStatus> {
 /** Startup never downloads anything; reuse a verified, explicitly installed model. */
 export function initializeLocalAI(): Promise<LocalAiStatus> {
   if (initializing) return initializing;
+  if (setupPromise) return setupPromise;
+  if (status.state === "ready") return Promise.resolve(getLocalAIStatus());
+  status = { ...status, state: "verifying", error: null, progress: null };
   const controller = new AbortController();
   initAbort = controller;
   const signal = controller.signal;
@@ -327,11 +337,14 @@ export function initializeLocalAI(): Promise<LocalAiStatus> {
       let manifest: Manifest;
       try { manifest = JSON.parse(await readFile(directories().manifest, "utf8")) as Manifest; }
       catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return getLocalAIStatus();
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          status = { ...status, state: "unconfigured", model: null, runtime: null };
+          return getLocalAIStatus();
+        }
         throw new Error("The local AI configuration is unreadable. Run setup to repair it.");
       }
       const model = LOCAL_AI_MODELS[manifest.profile];
-      const spec = runtimeSpec(process.platform, process.arch);
+      const spec = runtimeSpec(process.platform, process.arch, ["balanced","light"].includes(manifest.profile));
       if (manifest.version !== 1 || !model || !spec || manifest.modelId !== model.id || manifest.modelSha256 !== model.sha256) {
         throw new Error("The installed model needs an update. Run setup to verify the current version.");
       }
@@ -362,7 +375,8 @@ export function setupLocalAI(opts: { profile?: LocalAiProfile; onProgress?: (val
       await stopLocalAI();
       checkAbort(signal);
       const model = LOCAL_AI_MODELS[profile];
-      const spec = runtimeSpec(process.platform, process.arch);
+      if (profile === "efficient" && runtimeSpec(process.platform, process.arch)?.version !== "b13304") throw new Error("LFM3 needs the current runtime. Use Qwen on this CPU.");
+      const spec = runtimeSpec(process.platform, process.arch, ["balanced","light"].includes(profile));
       if (!model || !spec) throw new Error(`Local AI is not supported on ${process.platform}/${process.arch}. Basic curation is available.`);
       if (capability.ramBytes < model.minRamBytes) throw new Error(`This model needs at least ${Math.ceil(model.minRamBytes / 1024 ** 3)} GB of RAM. Choose a smaller model or use basic curation.`);
       status = { ...status, state: "verifying", profile, progress: null };
@@ -377,9 +391,10 @@ export function setupLocalAI(opts: { profile?: LocalAiProfile; onProgress?: (val
       const runtime = await installRuntime(spec, signal);
       checkAbort(signal);
       status = { ...status, model: { id: model.id, label: model.label, path: modelPath, sizeBytes: model.sizeBytes }, runtime };
-      await atomicJson(manifest, { version: 1, profile, modelId: model.id, modelSha256: model.sha256 } satisfies Manifest);
+      await startLocalAI();
       checkAbort(signal);
-      return await startLocalAI();
+      await atomicJson(manifest, { version: 1, profile, modelId: model.id, modelSha256: model.sha256 } satisfies Manifest);
+      return getLocalAIStatus();
     } catch (error) {
       await terminateChild();
       if (signal.aborted) {

@@ -59,7 +59,7 @@ export function registerYouTubeChannelRoutes(app: Express): void {
     try {
       const resolved = await resolveYouTubeChannel(input, kind);
       const duplicate = ["creator", "company"]
-        .flatMap((channelKind) => getConfiguredYouTubeChannels(channelKind as Kind))
+        .flatMap((channelKind) => getConfiguredYouTubeChannels(channelKind as Kind, true))
         .some((channel) => channel.channelId === resolved.channelId);
       if (duplicate) {
         res.status(409).json({ error: "That YouTube channel is already followed.", channels: channelsFor(kind) });

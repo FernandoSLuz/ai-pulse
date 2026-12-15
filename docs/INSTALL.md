@@ -1,203 +1,87 @@
 # Installing AI Pulse
 
-AI Pulse is a local AI model radar for Windows, macOS, and Linux (Omarchy/Hyprland). This guide walks you through downloading the right build, installing it, configuring local AI, and managing the app afterward.
+## 1. Choose an artifact
 
-## 1. Download
+Check the version in the filename. Local **2.1.0-rc.1** test artifacts are separate from [GitHub releases](https://github.com/FernandoSLuz/ai-pulse/releases). Match the OS and processor. There is no need to install a Python runtime, Node, a server, an API key or a GGUF to use a built app.
 
-1. Open the [GitHub Releases page](https://github.com/FernandoSLuz/ai-pulse/releases).
-2. Download the asset for your OS from the latest release:
-
-| OS | Asset | Notes |
+| Device | Local test build | Launch |
 | --- | --- | --- |
-| Windows | `AI-Pulse-<version>-Windows-x64-Setup.exe` | NSIS installer, per-user. |
-| macOS (Intel) | `AI-Pulse-<version>-macOS-x64.dmg` | DMG installer for Intel Macs. |
-| macOS (Apple Silicon) | `AI-Pulse-<version>-macOS-arm64.dmg` | DMG installer for Apple Silicon (M-series) Macs. |
-| Linux x64 (portable) | `AI-Pulse-<version>-Linux-x86_64.AppImage` | Portable; supports in-app updates on systems with FUSE 2. |
-| Linux (Debian/Ubuntu) | `AI-Pulse-<version>-Linux-Debian-Ubuntu-amd64.deb` | Native x64 package. |
-| Linux (Fedora/RHEL) | `AI-Pulse-<version>-Linux-Fedora-RHEL-x86_64.rpm` | Native x64 package. |
-| Linux (Arch / Omarchy) | `AI-Pulse-<version>-Linux-Arch-Omarchy-x64.pacman` | Native package. **Final releases only.** |
+| Windows, Intel/AMD 64-bit or ARM64 | Corresponding portable ZIP | Extract the whole archive into a new directory. Open `AI Pulse.exe` with its resources beside it. Settings use the Windows user profile. |
+| macOS, Intel or Apple Silicon | x64 or arm64 ZIP | Extract with an application that preserves bundle symlinks. Open `AI Pulse.app` if system policy permits. |
+| Linux, Intel/AMD 64-bit or ARM64 | x86_64 or arm64 AppImage | Mark the file executable and start it as the desktop user. |
+| Android 9+ with 64-bit ARM userspace | arm64-v8a-test.apk | System package installer. This variant supports offline CPU chat after an optional import. |
+| Android 9+, including x86_64 | basic-test.apk | System package installer. Includes the reader, rankings, saved answers and rule-based briefing, without native generation. |
 
-The filename tells you which build to choose. Most people should use the installer for their system: `.exe` on Windows, `.dmg` on macOS, or the native package for their Linux distribution. On macOS, open **Apple menu → About This Mac**: **Chip Apple M…** means `arm64` (Apple Silicon); **Processor Intel** means `x64`. Source-code archives are for developers. `.blockmap` and `latest*.yml` files are updater metadata, not manual installers. These names apply from v2.0.1 onward; older releases may still use the previous filenames.
+Use a maintained desktop OS supported by the bundled Electron version and an up-to-date Android System WebView with ES modules, IndexedDB and modern JavaScript. Installation on the Android minimum API alone cannot guarantee browser engine compatibility. Windows and macOS packages have no production signature or notarization. Operating-system policy can block them. Respect those controls. Linux AppImage may need FUSE support. See [the platforms actually exercised](VERIFICATION.md).
 
-> **Note:** Release-candidate and prerelease builds (tags like `v1.0.0-rc.1`) are published on the same Releases page, marked as prereleases. Pick a full release unless you specifically want to test an RC. RCs include Windows, macOS, and Linux x64 AppImage/deb/rpm assets but **no `.pacman`**: pacman turns `1.2.0-rc.1` into `1.2.0_rc.1`, which `vercmp` sorts *above* `1.2.0`, so an installed RC package would block the upgrade to the final release.
+## 2. Check integrity
 
-All builds are **unsigned** — on Windows expect a SmartScreen warning; the Linux packages carry no signature either.
+Compare the SHA-256 for the exact file to the accompanying manifest. Linux uses `sha256sum`, macOS `shasum -a 256` and PowerShell `Get-FileHash -Algorithm SHA256`. This detects changes relative to that manifest. It does not establish the publisher's identity.
 
-macOS builds are also unsigned and may require **Open Anyway** in System Settings → Privacy & Security after the first launch.
+Both local APKs use `com.aipulse.mobile` and a **different disposable test certificate per build**. Choose one on a clean test profile. Another test build cannot update the installed copy in place. Android may refuse a signature mismatch. Uninstalling erases the app's saved data and private GGUF. Use **Sources → Move links** to retain public profile links first. Do not remove someone's installation or disable device protections to force a test.
 
-### Supported release lanes
+## 3. First run
 
-The release pipeline tests Windows x64, macOS Intel (x64), macOS Apple Silicon
-(arm64), and Linux x64. Linux arm64 and Windows arm64 builds are not published.
-The bundled CPU runtime is selected for the matching x64 or arm64 lane; it does
-not require a GPU. Compatibility with every historical OS version is not
-claimed. Electron 43 and the native llama.cpp release assets have their own
-platform and system-library requirements, so use a current supported OS and
-the package format intended for that distribution. If an older system reports
-an unsupported binary or missing library, use a newer OS or build a compatible
-runtime for that machine.
+On desktop open the dashboard from the tray. On Android start with **Overview → Refresh all**. News, benchmarks and supported feeds contact their public providers. A blank cache stays empty until a successful refresh. Use **Sources** to choose the labs, feeds, creators and refresh policy. See [configuration](CONFIGURATION.md) for the optional local model and offline behavior.
 
-## 2. Install
+## 4. Build from source
 
-### Windows
+Install a version of Node matching `engines` in the root package, npm and any native compiler tools required if a SQLite prebuild is unavailable. Node 24.15+ on the 24.x line is a suitable choice. Run from the checkout root.
 
-Double-click the downloaded `AI-Pulse-<version>-Windows-x64-Setup.exe`.
-
-- It uses an **NSIS installer** that installs **per-user** — **no administrator rights required**.
-- It creates **desktop** and **Start-menu** shortcuts.
-- It registers the `aipulse://` protocol so the web dashboard can hand off to the app.
-
-#### If Windows SmartScreen warns you
-
-The installer is unsigned, so SmartScreen may show a "Windows protected your PC" warning. To continue:
-
-1. Click **More info**.
-2. Click **Run anyway**.
-
-### macOS
-
-Open the DMG matching your Mac (`macOS-x64` for Intel or `macOS-arm64` for Apple Silicon),
-then drag **AI Pulse** to Applications. macOS releases are updated by downloading
-the next matching architecture build. The first launch may be blocked because
-the build is unsigned; open **System Settings → Privacy & Security** and choose
-**Open Anyway**. AI Pulse uses the standard macOS login-item API and stores its
-data under the Electron user data directory.
-
-### Linux — AppImage (Linux x64)
-
-```bash
-chmod +x AI-Pulse-<version>-Linux-x86_64.AppImage
-./AI-Pulse-<version>-Linux-x86_64.AppImage
+```sh
+npm ci
+npx install-electron
+npm run gate
+npm run app
 ```
 
-- Needs **FUSE 2** to mount itself: `sudo pacman -S fuse2` on Arch/Omarchy (already present on most Omarchy installs).
-- Keep the file wherever you like. The **in-app updater** works for AppImage builds (via `latest-linux.yml`).
+For a browser-only session, run `npm run dev` and open [the dashboard](http://127.0.0.1:3847). The browser and Electron app share a port by default. Run only one server against a given database. The desktop build includes the server.
 
-### Linux — Debian/Ubuntu (`.deb`)
+### Desktop packages
 
-```bash
-sudo apt install ./AI-Pulse-<version>-Linux-Debian-Ubuntu-amd64.deb
+Native build commands from the root include `npm run dist:ci -w @ai-pulse/widget` on Windows, `npm run dist:mac -w @ai-pulse/widget` on macOS and `npm run dist:linux:ci -w @ai-pulse/widget` on Linux after the server build. Outputs go to `packages/widget/release`. Review [packaging requirements](RELEASING.md) for native installer targets.
+
+The local cross-packaging check uses Linux, Python 3.10+, `file`, `zip` and electron-builder dependencies. It can download Electron, build tooling and platform packages, and needs several GB of free disk. It disables credential discovery and publication. It creates unsigned Windows and macOS directory builds and Linux AppImages, checks the six architectures and prepares ZIPs under `out/`.
+
+```sh
+python3 -B tests/package-local.py
+python3 -B tests/verify-desktop.py
 ```
 
-### Linux — Fedora/RHEL (`.rpm`)
+### Android APK
 
-```bash
-sudo dnf install ./AI-Pulse-<version>-Linux-Fedora-RHEL-x86_64.rpm
+Use Python 3.10+, JDK 17 or newer with `javac` and `keytool` on PATH, the Android SDK platform 36 and build-tools 35.0.0. Set `ANDROID_HOME` or `ANDROID_SDK_ROOT` to the SDK, or use `~/Android/sdk`. `PULSE_BUILD_TOOLS` overrides the build-tools directory name. Java classes compile against the SDK with a minimum API of 28. The build uses AAPT2, D8, zipalign and apksigner directly.
+
+```sh
+npm run test:android
+npm run android:basic
+npm run android:verify -- basic
 ```
 
-### Linux — pacman package (Arch / Omarchy)
+For native inference also install NDK 27.0.12077973 or point `ANDROID_NDK_HOME` at a compatible NDK. The first command below explicitly fetches the pinned llama.cpp Android and source archives using `curl`, about 124 MiB together. The script verifies both digests, includes only selected ARM64 libraries and the license, and compiles the JNI wrapper. With those archives cached in `out/android-cache`, use `npm run android` for subsequent builds. No command in this section downloads model weights.
 
-```bash
-sudo pacman -U ./AI-Pulse-<version>-Linux-Arch-Omarchy-x64.pacman
+```sh
+npm run android -- --fetch-runtime
+npm run android:verify
+npm run test:android:web
 ```
 
-- Installs to `/opt/AI Pulse/ai-pulse` with a system-wide `.desktop` entry and icon, so it shows up in your app launcher.
-- The in-app updater reports **unsupported** for this install method — upgrade with `sudo pacman -U` on the next final release's `.pacman` asset.
+The last two commands expect both variants in `out/` and a local Chrome or Chromium for the web test. Each build writes the APK and its SHA-256 beside it. The temporary signing material is discarded. The source tree does not contain a production signing key. Android builds were exercised on Linux.
+
+## 5. Desktop startup
+
+The tray menu controls the background service and **Quit AI Pulse** stops it. Use **Settings → Startup & service** for login behavior, startup visibility and port. See [operations](OPERATIONS.md) for paths and updates.
 
 ### What the app sets up on Linux
 
-On every start the app (either packaging) writes a few files into your home so the desktop can find it:
-
-| File | Purpose |
-| --- | --- |
-| `~/.local/share/applications/ai-pulse.desktop` | Launcher entry and the `aipulse://` handler (registered with `xdg-mime default ai-pulse.desktop x-scheme-handler/aipulse`). |
-| `~/.local/share/icons/hicolor/256x256/apps/ai-pulse.png` | App icon. |
-| `~/.config/autostart/ai-pulse.desktop` | Only while **Start on login** is on (XDG autostart; Omarchy's uwsm session runs it via `xdg-desktop-autostart.target`). Turning the toggle off deletes it. |
-
-Your data and settings live in `~/.config/AI Pulse/` (`config.json`, `data/ai-pulse.db`, `logs/`) — the Linux counterpart of `%APPDATA%\AI Pulse\` on Windows and `~/Library/Application Support/AI Pulse/` on macOS.
-
-## 3. First run — configure local AI
-
-On first launch, AI Pulse opens the **Settings** window and detects available RAM.
-Choose the recommended **Light** or **Balanced** profile. Light downloads
-**Qwen3.5 0.8B Q4** (about 537 MiB); Balanced downloads **Qwen3 1.7B Q8_0**
-(about 1.7 GiB). The app also downloads the pinned llama.cpp CPU runtime,
-verifies every catalogue hash, and shows progress; you can cancel and resume
-later. If no model is ready, deterministic rules keep rankings and briefings
-usable. No cloud model is contacted.
-
-The three public benchmark sources (Artificial Analysis, LiveBench, and SWE-bench
-Verified), news, and videos work immediately with an internet connection and no
-tokens. Benchmark sources can be changed in the dashboard's **Source** selector.
-
-No AI provider key is required. In **Connections**, optionally configure:
-
-- `AA_API_KEY` for benchmark enrichment (public rankings work without it);
-- `TAVILY_API_KEY` for web search only.
-
-In **Videos → Add channel**, enter a YouTube username, `@username`, channel URL,
-or channel ID, then choose **Creators** or **Companies**. AI Pulse validates the
-public RSS feed and stores the selection locally; no YouTube API key is needed.
-The feed must include an item from the last 90 days. A channel cannot currently
-be assigned to both kinds.
-
-## 4. Running in the tray & auto-start
-
-After first-run setup, AI Pulse runs quietly in the **system tray** and **auto-starts on login** (it starts hidden in the tray).
-
-- **Windows:** the icon sits in the notification area. Click or double-click it to open the app; right-click for the menu.
-- **Linux:** the icon is a **StatusNotifierItem** shown by your bar's tray (on Omarchy, the omarchy-shell bar's `omarchy.tray` widget). Electron speaks SNI over D-Bus directly — nothing extra to install. Left/double-click do nothing on Linux; **right-click → Open Settings** is the way in.
-
-You can toggle auto-start in these places:
-
-- **Settings → Startup & service → Start on login** (both OSes)
-- **Windows:** **Task Manager → Startup** (the app registers a standard Windows login item you can disable there)
-- **Linux:** the toggle writes/deletes `~/.config/autostart/ai-pulse.desktop` (XDG autostart); deleting that file by hand has the same effect.
-
-## 5. Opening AI Pulse later
-
-Reopen the app any time via:
-
-- The **desktop shortcut** or **Start menu** entry (Windows)
-- Your **app launcher** — the `AI Pulse` entry from `ai-pulse.desktop` (Linux)
-- The **tray icon** (if it's already running in the background; on Linux use its right-click menu)
-- The dashboard's settings gear, which opens the app through the `aipulse://` link
+The desktop integration can write the XDG application entry and icon under the user data directory and the autostart entry under `~/.config/autostart`. The Omarchy integration below is separate.
 
 ## 6. Omarchy integration (optional)
 
-On **Omarchy** (Arch + Hyprland + omarchy-shell) the app runs fine as-is, but a source checkout can wire it into the desktop properly:
+The package includes a Hyprland Lua window rule, theme hook and `fernando.ai-pulse` bar plugin. The bar panel is the Omarchy default. A floating window, monitor and optional reserved space can be selected in **Settings → Desktop leaderboard**.
 
-```bash
-git clone https://github.com/FernandoSLuz/ai-pulse && cd ai-pulse
-npm ci && npx install-electron
-npm run linux:install
-```
-
-That installs (backing up anything it touches):
-
-| What | Where | Effect |
-| --- | --- | --- |
-| Hyprland window rule | `~/.config/hypr/ai-pulse.lua` + a `require("hypr.ai-pulse")` line in `~/.config/hypr/hyprland.lua` | Only used in *Floating window* mode: floats the leaderboard, pins it to all workspaces, and docks it to the right edge below the bar; with "keep tiled windows beside the widget" on, the app also writes per-workspace gaps for that monitor into `~/.config/hypr/ai-pulse-dock.lua`. Hyprland has no always-on-top, so the **Always on top** toggle is disabled on Linux. |
-| Theme hook | `~/.config/omarchy/hooks/theme-set.d/ai-pulse-theme-set` | Tells the server to reload colors when you switch themes (the server also watches the theme directory itself). |
-| Bar widget + panel | `~/.config/omarchy/plugins/fernando.ai-pulse` (enabled after `omarchy.tray`) | Shows the current leader in the bar; turns urgent when the server is down or curation is degraded. Left click opens the **leaderboard panel** (headline, your stack, top models; `j`/`k`, Enter, `R`, `D`, `S`, Esc), right click = Settings, middle click = refresh. This is the default leaderboard on Omarchy; the floating window is optional (Settings → Desktop leaderboard → Mode). |
-
-Packaged builds ship the same integration under `resources/linux` and `resources/omarchy-plugin`: use the tray's **Install Omarchy integration…** entry or run `ai-pulse --install-omarchy-integration` (`--uninstall` reverts).
-
-Two Omarchy tweaks are deliberately **not** installed by the script because they change desktop-wide behaviour: showing notification popups on a single monitor (clone the daemon with `omarchy plugin clone omarchy.notifications` and filter `Quickshell.screens` by output name in the clone's `Service.qml`), and setting your browser's home page to `http://localhost:3847/`.
-
-Once installed, the dashboard and the leaderboard follow your active Omarchy theme automatically. `npm run linux:uninstall -w @ai-pulse/widget` reverts all of it. Details in [CONFIGURATION.md](./CONFIGURATION.md#omarchy-theme) and [OPERATIONS.md](./OPERATIONS.md#omarchy-theme-and-bar-widget).
+Validate the plugin without installing it with `omarchy plugin validate packages/omarchy-plugin/fernando.ai-pulse`. For a deliberate installation use the tray entry **Install Omarchy integration…** or `npm run linux:install` in a source checkout. This changes personal shell configuration. `npm run linux:uninstall -w @ai-pulse/widget` reverts the source installation. See [operations](OPERATIONS.md#omarchy-theme-and-bar-widget) for controls.
 
 ## 7. Uninstalling
 
-### Windows
-
-- Go to **Windows Settings → Apps → Installed apps** (or **Apps & features**), find **AI Pulse**, and choose **Uninstall**.
-- Or run the bundled **uninstaller** from the AI Pulse Start-menu folder.
-
-### Linux
-
-1. Quit the app (tray → **Quit AI Pulse**).
-2. Remove the package:
-   - pacman: `sudo pacman -Rns ai-pulse`
-   - AppImage: delete the `.AppImage` file.
-3. Remove the per-user files the app wrote (neither `pacman -Rns` nor deleting the AppImage touches them):
-
-   ```bash
-   rm -f ~/.local/share/applications/ai-pulse.desktop \
-         ~/.local/share/icons/hicolor/256x256/apps/ai-pulse.png \
-         ~/.config/autostart/ai-pulse.desktop
-   ```
-
-4. If you ran `npm run linux:install`, revert it with `npm run linux:uninstall -w @ai-pulse/widget` from the same checkout.
-
-Your data and keys (`~/.config/AI Pulse/` on Linux, `%APPDATA%\AI Pulse\` on Windows, or `~/Library/Application Support/AI Pulse/` on macOS) are never deleted by an uninstall — remove that directory yourself if you want a clean slate.
+Quit the application first. Use the OS uninstaller for an installed desktop package or remove the extracted test bundle. On Linux remove any optional integration before removing the app. Desktop preferences, models and the database can remain in the user profile. Review and back up user data separately before deleting anything. On Android the OS uninstaller removes the app's private data.

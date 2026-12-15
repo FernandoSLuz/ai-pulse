@@ -1,4 +1,6 @@
-export type LocalAiProfile = "light" | "balanced";
+import { MODELS, recommend } from "../shared/models.js";
+
+export type LocalAiProfile = keyof typeof MODELS | "light" | "balanced";
 
 export interface LocalAiModelSpec {
   id: string;
@@ -9,6 +11,10 @@ export interface LocalAiModelSpec {
   sha256: string;
   sizeBytes: number;
   minRamBytes: number;
+  license?: string;
+  quantization?: string;
+  source?: string;
+  usage?: string;
 }
 
 export interface LocalAiRuntimeSpec {
@@ -17,11 +23,14 @@ export interface LocalAiRuntimeSpec {
   sha256: string;
   archive: "tar.gz" | "zip";
   executable: string;
+  sizeBytes?: number;
 }
 
 // Pinned to published upstream artifacts. The LFS oid is SHA-256 and the
 // release asset digest is supplied by GitHub's release API.
 export const LOCAL_AI_MODELS: Record<LocalAiProfile, LocalAiModelSpec> = {
+  ...MODELS,
+  // Existing installations keep working until the user chooses an upgrade.
   light: {
     id: "qwen3.5-0.8b-q4",
     label: "Qwen3.5 0.8B · Light",
@@ -44,19 +53,41 @@ export const LOCAL_AI_MODELS: Record<LocalAiProfile, LocalAiModelSpec> = {
   },
 };
 
-const RELEASE = "b11474";
-const GH = "https://github.com/ggml-org/llama.cpp/releases/download";
-export function runtimeSpec(platform: NodeJS.Platform, arch: string): LocalAiRuntimeSpec | null {
-  if (platform === "win32" && arch === "x64") return { version: RELEASE, url: `${GH}/${RELEASE}/llama-${RELEASE}-bin-win-cpu-x64.zip`, sha256: "5a39102a1b27d75ab8a9d777c6cf2ce373c468265dc1797a2566dec085501a95", archive: "zip", executable: "llama-server.exe" };
-  if (platform === "win32" && arch === "arm64") return { version: RELEASE, url: `${GH}/${RELEASE}/llama-${RELEASE}-bin-win-cpu-arm64.zip`, sha256: "2874f37ef48f12edfab2346f3857d7c866f4d423b2e9da045baf14312201db71", archive: "zip", executable: "llama-server.exe" };
-  if (platform === "darwin" && arch === "arm64") return { version: RELEASE, url: `${GH}/${RELEASE}/llama-${RELEASE}-bin-macos-arm64.tar.gz`, sha256: "ae7f002f2b477d14fea8ac4d93438684344cd18ec10d2b0ee9d5518b2a74def5", archive: "tar.gz", executable: "llama-server" };
-  if (platform === "darwin" && arch === "x64") return { version: RELEASE, url: `${GH}/${RELEASE}/llama-${RELEASE}-bin-macos-x64.tar.gz`, sha256: "46381da99834f84ead41c78d091c9137755bac27d9423e56ea1fd0bc51104d60", archive: "tar.gz", executable: "llama-server" };
-  if (platform === "linux" && arch === "x64") return { version: RELEASE, url: `${GH}/${RELEASE}/llama-${RELEASE}-bin-ubuntu-x64.tar.gz`, sha256: "98abe0fac169db55712ce96b0e30adf99fa47fa5386fddef8fef84fe21f4a690", archive: "tar.gz", executable: "llama-server" };
-  if (platform === "linux" && arch === "arm64") return { version: RELEASE, url: `${GH}/${RELEASE}/llama-${RELEASE}-bin-ubuntu-arm64.tar.gz`, sha256: "9631a59cd041905c3a4eec61a2c8ef3cc60ada44f16c32952e1db121614911f4", archive: "tar.gz", executable: "llama-server" };
-  return null;
+// b13304 no longer provides an Intel Mac binary. Keep the audited CPU
+// build on that target and for manifests created before 2.1.
+type Asset = readonly [file: string, sizeBytes: number, sha256: string];
+const CPU_ASSETS: Record<string, Record<string, Asset>> = {
+  b11474: {
+    "linux-x64": ["ubuntu-x64.tar.gz", 17737147, "98abe0fac169db55712ce96b0e30adf99fa47fa5386fddef8fef84fe21f4a690"],
+    "linux-arm64": ["ubuntu-arm64.tar.gz", 13728127, "9631a59cd041905c3a4eec61a2c8ef3cc60ada44f16c32952e1db121614911f4"],
+    "win32-x64": ["win-cpu-x64.zip", 19440991, "5a39102a1b27d75ab8a9d777c6cf2ce373c468265dc1797a2566dec085501a95"],
+    "win32-arm64": ["win-cpu-arm64.zip", 12269479, "2874f37ef48f12edfab2346f3857d7c866f4d423b2e9da045baf14312201db71"],
+    "darwin-x64": ["macos-x64.tar.gz", 11530937, "46381da99834f84ead41c78d091c9137755bac27d9423e56ea1fd0bc51104d60"],
+    "darwin-arm64": ["macos-arm64.tar.gz", 12011955, "ae7f002f2b477d14fea8ac4d93438684344cd18ec10d2b0ee9d5518b2a74def5"],
+  },
+  b13304: {
+    "linux-x64": ["ubuntu-x64.tar.gz", 24341592, "d7de277f65d7238fd8751d9e784e20a87e6db1b2c89204f0d042378ad310c805"],
+    "linux-arm64": ["ubuntu-arm64.tar.gz", 19809353, "4b7fc8c3cc08d5d9afbdc7036ad7e79e1dce1c2cfd4e0717d083b8bc7ca5a882"],
+    "win32-x64": ["win-cpu-x64.zip", 27307322, "8faafd3b3c02daf102bfcfba21714a6299b1d71511fea34f28cf6c262e90dead"],
+    "win32-arm64": ["win-cpu-arm64.zip", 15245992, "9894bfa902cc1a5b773735b380eb80f76643c98ef4760b6200a26233ef5cc12d"],
+    "darwin-arm64": ["macos-arm64.tar.gz", 17586324, "6c4d5ed3789979c6fc1849fea865f81e1bb3cc076eda7c2dfeb5b8a00e27f769"],
+  },
+};
+
+export function runtimeSpec(platform: NodeJS.Platform, arch: string, legacy = false): LocalAiRuntimeSpec | null {
+  const target = platform + "-" + arch;
+  const version = !legacy && CPU_ASSETS.b13304[target] ? "b13304" : "b11474";
+  const asset = CPU_ASSETS[version][target];
+  if (!asset) return null;
+  const [file, sizeBytes, sha256] = asset;
+  return {
+    version, sha256, sizeBytes,
+    url: `https://github.com/ggml-org/llama.cpp/releases/download/${version}/llama-${version}-bin-${file}`,
+    archive: platform === "win32" ? "zip" : "tar.gz",
+    executable: platform === "win32" ? "llama-server.exe" : "llama-server",
+  };
 }
 
-export function chooseProfile(ramBytes: number): LocalAiProfile {
-  // Leave headroom for the OS and other applications on 8 GB machines.
-  return ramBytes >= 16 * 1024 ** 3 ? "balanced" : "light";
+export function chooseProfile(ramBytes: number, availableBytes = ramBytes): LocalAiProfile {
+  return recommend(ramBytes, availableBytes) ?? "compact";
 }

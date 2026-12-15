@@ -6,17 +6,35 @@
   ],
   "scripts": {
     "build": "npm run build -w @ai-pulse/server && npm run build -w @ai-pulse/widget",
-    "dev": "npm run dev -w @ai-pulse/server",
+    "dev": "npm run build -w @ai-pulse/server && npm run dev -w @ai-pulse/server",
     "start": "npm run start -w @ai-pulse/server",
     "app": "npm run build && npm run start -w @ai-pulse/widget",
     "widget": "npm run start -w @ai-pulse/widget",
     "dist:linux": "npm run dist:linux -w @ai-pulse/widget",
-    "gate": "npm run build && node --check packages/web/app.js && node --check packages/widget/renderer/settings.js && npm run smoke",
+    "gate": "npm run build && node tests/check-web.mjs && npm run smoke && node tests/default-source.mjs && node tests/bar.mjs",
     "linux:install": "npm run linux:install -w @ai-pulse/widget",
-    "smoke": "node --import tsx packages/server/scripts/smoke-regressions.ts && node --import tsx packages/server/scripts/news-smoke-regressions.ts && node --import tsx packages/server/scripts/storage-smoke-regressions.ts && node --import tsx packages/server/scripts/public-sources-smoke.ts && node --import tsx packages/server/scripts/youtube-channels-smoke.ts"
+    "smoke": "node --import tsx packages/server/scripts/smoke-regressions.ts && node --import tsx packages/server/scripts/news-smoke-regressions.ts && node --import tsx packages/server/scripts/storage-smoke-regressions.ts && node --import tsx packages/server/scripts/public-sources-smoke.ts && node --import tsx packages/server/scripts/youtube-channels-smoke.ts && node --import tsx packages/server/scripts/curation-smoke.ts",
+    "android": "npm run build -w @ai-pulse/server && python3 packages/android/build.py",
+    "android:basic": "npm run android -- --basic",
+    "android:verify": "python3 -B packages/android/verify.py",
+    "test:ui": "node tests/browser-smoke.mjs && node tests/default-source.mjs --browser",
+    "test:android": "python3 -B packages/android/test.py",
+    "check:sources": "node --import tsx packages/server/scripts/verify-sources.ts",
+    "check:models": "node --import tsx packages/server/scripts/model-check.ts",
+    "test:android:web": "node tests/android-web.mjs",
+    "test:desktop": "node tests/electron-linux.mjs",
+    "check:default": "node tests/default-source.mjs --live"
   },
-  "version": "2.0.1",
+  "version": "2.1.0-rc.1",
   "engines": {
-    "node": ">=22.14"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.0"
+  },
+  "overrides": {
+    "tar@^7.5.0": "8.1.8",
+    "minimatch@^10.0.0": "11.0.13",
+    "minimatch@^9.0.0": "11.0.13"
   }
 }

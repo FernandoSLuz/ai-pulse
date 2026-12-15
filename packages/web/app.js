@@ -1,3 +1,25 @@
+import { liveModel } from "./shared/measurements.js";
+import { lookup } from "./facts.js";
+import { createLibrary } from "./library.js";
+import { LABS } from "./shared/curation.js";
+import { externalLink as safeLink } from "./shared/urls.js";
+import { boardOptions, capabilityBoard, matchesLab, usesRanking, referenceLinks, selectSuite } from "./evaluations.js";
+
+const mobile = location.origin === "https://appassets.androidplatform.net" ? await import("./mobile.js") : null;
+const sourceManager = createLibrary({ request:fetchJson, android:Boolean(mobile), localChanged:loadChatModels, changed:async () => {
+  state.pages.rankings = state.pages.news = state.pages.creators = state.pages.companies = 1;
+  updateSourceControls();
+  renderRankings();
+  await Promise.allSettled([loadNews(),loadAiPicks(),loadVideos(),loadCompanyVideos(),
+    fetchJson("/api/briefing").then(value=>{state.briefing=value;renderBriefing();})]);
+}});
+referenceLinks(document.getElementById("reference-tests"));
+const labPicker = document.getElementById("benchmark-lab");
+const suitePicker = document.getElementById("benchmark-suite");
+const sourcePicker = document.getElementById("news-source");
+const newsSearch = document.getElementById("news-search");
+for (const lab of LABS) labPicker.add(new Option(lab.name, lab.name));
+
 const API = "";
 
 let state = {
@@ -21,11 +43,10 @@ let state = {
   benchmarkQuery: "",
   benchmarkView: "tested",
   benchmarkAccess: "all",
-  benchmarkSource: "aa",
+  benchmarkSource: "ranked",
   publicBoards: [],
   videoKind: "creator",
-  videoChannels: [],
-  videoChannelPage: 1,
+
 };
 
 const PAGE_SIZE = { news: 5, aipicks: 5, creators: 4, companies: 4, rankings: 10 };
@@ -42,27 +63,35 @@ function renderPager(id, key, total, size = PAGE_SIZE[key]) {
 
 function pageItems(items, key) {
   const size = PAGE_SIZE[key];
+  state.pages[key] = Math.min(state.pages[key], Math.max(1, Math.ceil(items.length / size)));
   const start = (state.pages[key] - 1) * size;
   return items.slice(start, start + size);
 }
 
 const VIEW_COPY = {
-  overview: ["Overview", "A calm read of what changed and what deserves your attention."],
-  news: ["News", "Signals and picks, with room to read what matters."],
-  videos: ["Videos", "Creators and official labs, separated for quick scanning."],
-  benchmarks: ["Benchmarks", "Compare the models that matter by intelligence, coding, speed, and access."],
+  overview: ["Overview", "Recent news, model updates and your saved stack."],
+  news: ["News", "Latest stories by publication time, with duplicates grouped across sources."],
+  videos: ["Creators", "Public feeds and links from your collection."],
+  sources: ["Sources", "Choose who to follow, what to refresh and how to run local AI."],
+  benchmarks: ["Benchmarks", "Choose an evaluation to compare configurations on the same task."],
 };
 
 function setView(view) {
   if (!VIEW_COPY[view]) view = "overview";
   state.view = view;
   document.body.dataset.view = view;
-  document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === view));
+  document.querySelectorAll(".nav-item").forEach(item => {
+    item.classList.toggle("active", item.dataset.view === view);
+    if (item.dataset.view === view) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  });
   const [title, description] = VIEW_COPY[view];
   document.getElementById("view-title").textContent = title;
   document.getElementById("view-description").textContent = description;
   if (view === "overview" || view === "news") { renderNews(); renderAiPicks(); }
-  if (view === "videos") { setVideoKind(state.videoKind); renderCreators(); renderCompanyVideos(); loadVideoChannels().catch(showVideoChannelError); }
+  if (view === "videos") { setVideoKind(state.videoKind); renderCreators(); renderCompanyVideos(); }
+  if (view === "sources" || view === "videos") void loadLibrary();
+  window.scrollTo(0, 0);
 }
 
 const SORTABLE = {
@@ -84,6 +113,12 @@ function reloadThemeCss(version) {
   if (link) link.href = "/theme.css?v=" + (version || Date.now());
 }
 
+function rankingValue(model, key) {
+  if (key === "coding") return model.evaluations?.Coding ?? model.evaluations?.coding ?? null;
+  if (["speed","math","accessibilityScore"].includes(key) && !model[key]) return null;
+  return model[key];
+}
+
 function sortModels(models) {
   const col = SORTABLE[state.sortKey];
   if (!col) return models;
@@ -93,8 +128,8 @@ function sortModels(models) {
       const vb = String(b[col.key] ?? "").toLowerCase();
       return state.sortDir === "asc" ? va.localeCompare(vb) : vb.localeCompare(va);
     }
-    const ar = a[col.key];
-    const br = b[col.key];
+    const ar = rankingValue(a, col.key);
+    const br = rankingValue(b, col.key);
     const av = Number(ar);
     const bv = Number(br);
     const aMissing = ar == null || ar === "" || !Number.isFinite(av);
@@ -114,7 +149,18 @@ function updateSortHeaders() {
     const key = th.dataset.sort;
     const col = SORTABLE[key];
     const arrow = state.sortKey === key ? (state.sortDir === "asc" ? " ▲" : " ▼") : "";
+    th.setAttribute("aria-sort", state.sortKey === key ? (state.sortDir === "asc" ? "ascending" : "descending") : "none");
     th.textContent = (col?.label ?? key) + arrow;
+    if (th.closest("table").dataset.source === "live" && ["intelligence","coding"].includes(key)) {
+      const short = key === "intelligence" ? "Overall" : "Code";
+      const full = document.createElement("span");
+      full.className = "wide-metric";
+      full.textContent = col.label;
+      const narrow = document.createElement("span");
+      narrow.className = "short-metric";
+      narrow.textContent = short;
+      th.replaceChildren(full, narrow, arrow);
+    }
     th.classList.toggle("sort-active", state.sortKey === key);
     th.classList.toggle("sort-asc", state.sortKey === key && state.sortDir === "asc");
     th.classList.toggle("sort-desc", state.sortKey === key && state.sortDir === "desc");
@@ -129,14 +175,18 @@ function onSortHeaderClick(key) {
     state.sortKey = key;
     state.sortDir = SORTABLE[key].defaultDir;
   }
-  updateSortHeaders();
+  state.pages.rankings = 1;
   renderRankings();
 }
 
 function connectWs() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/ws`);
-  ws.onopen = () => { const el = document.getElementById("connection-status"); if (el) el.innerHTML = "<i></i> Local service connected"; };
+  ws.onopen = () => {
+    const el = document.getElementById("connection-status");
+    el.classList.remove("status-warning");
+    el.innerHTML = "<i></i> Local service connected";
+  };
   ws.addEventListener("message", (ev) => {
     try {
       const msg = JSON.parse(ev.data);
@@ -150,6 +200,7 @@ function connectWs() {
     const msg = JSON.parse(ev.data);
     if (msg.type === "rankings") {
       state.rankings = msg.payload;
+      setPublicBoards(state.publicBoards);
       renderRankings();
     }
     if (msg.type === "public_benchmarks") {
@@ -157,18 +208,7 @@ function connectWs() {
       renderRankings();
     }
     if (msg.type === "news") {
-      const payload = msg.payload;
-      state.newsUpdatedAt = payload?.updatedAt ?? state.newsUpdatedAt;
-      if (
-        Array.isArray(payload?.items) &&
-        state.newsPeriod === "all" &&
-        state.newsCategory === "all"
-      ) {
-        state.news = payload.items;
-        renderNews();
-      } else {
-        loadNews().catch((err) => console.error(err));
-      }
+      void Promise.allSettled([loadNews(),loadLibrary()]);
     }
     if (msg.type === "ai_picks") {
       const period = state.aiPickPeriod;
@@ -176,6 +216,7 @@ function connectWs() {
       renderAiPicks();
     }
     if (msg.type === "videos") {
+      void loadLibrary();
       const payload = msg.payload;
       state.videos = payload?.items ?? [];
       state.videosUpdatedAt = payload?.updatedAt ?? null;
@@ -197,10 +238,16 @@ function connectWs() {
     }
   };
 
-  ws.onclose = () => { const el = document.getElementById("connection-status"); if (el) el.innerHTML = "<i></i> Cached data"; setTimeout(connectWs, 3000); };
+  ws.onclose = () => {
+    const el = document.getElementById("connection-status");
+    el.classList.add("status-warning");
+    el.innerHTML = "<i></i> Cached data";
+    setTimeout(connectWs, 3000);
+  };
 }
 
 async function fetchJson(path, opts = {}) {
+  if (mobile) return mobile.request(path, opts);
   const { timeoutMs = 30_000, ...fetchOpts } = opts;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -215,7 +262,8 @@ async function fetchJson(path, opts = {}) {
 
 function timeAgo(iso) {
   const diff = Date.now() - new Date(iso).getTime();
-  const mins = Math.floor(diff / 60000);
+  if (!Number.isFinite(diff)) return "unknown date";
+  const mins = Math.max(0, Math.floor(diff / 60000));
   if (mins < 60) return `${mins}m ago`;
   const hrs = Math.floor(mins / 60);
   if (hrs < 24) return `${hrs}h ago`;
@@ -258,7 +306,7 @@ function renderStackSummary() {
           <span class="stack-row-meta">${escapeHtml(areas)} · ${escapeHtml(providers)}</span>
         </div>
         <div class="stack-row-stats">
-          <span title="Intelligence">${intel}</span>
+          <span title="Overall score">${intel}</span>
           <span title="Price / 1M">${price}</span>
         </div>
       </div>`;
@@ -311,25 +359,12 @@ function renderBriefing() {
   const el = document.getElementById("briefing");
   const b = state.briefing;
   if (!b) {
-    el.innerHTML = `<p class="muted">Loading your local analyst briefing…</p>`;
+    el.innerHTML = `<p class="muted">No briefing yet. Refresh news or benchmarks, then refresh the briefing.</p>`;
     renderRoleGapBanner();
     return;
   }
 
-  const sourceLabel =
-    b.analystSource === "deepseek"
-      ? "DeepSeek V4"
-      : b.analystSource === "gemini"
-        ? "Gemini"
-        : b.analystSource === "groq"
-          ? "Groq AI"
-          : b.analystSource === "cerebras"
-            ? "Cerebras"
-            : b.analystSource === "openrouter"
-              ? "OpenRouter"
-              : b.analystSource === "ollama"
-                ? "Ollama"
-                : "Rule-based";
+  const sourceLabel = b.analystSource === "local" ? "Local AI" : b.analystSource === "rules" ? "Rule-based" : "Cached briefing";
   const gaps = state.stack?.roleGaps ?? [];
   // Live role-gap banner owns missing-role suggestions; hide stale briefing upgrade if it's a gap.
   const showUpgrade =
@@ -363,7 +398,7 @@ function renderBriefing() {
     ${upgradeHtml}
   `;
 
-  document.getElementById("open-stack-from-briefing")?.addEventListener("click", promptOpenApp);
+  document.getElementById("open-stack-from-briefing")?.addEventListener("click", openDrawer);
   document.getElementById("briefing-apply")?.addEventListener("click", async () => {
     await fetchJson("/api/stack/apply-suggestion", { method: "POST" });
     if (state.briefing) {
@@ -407,7 +442,7 @@ function stripHtml(text) {
 }
 
 function fmtMetric(value, decimals = 0) {
-  if (value == null || !Number.isFinite(Number(value)) || Number(value) <= 0) return "—";
+  if (value == null || !Number.isFinite(Number(value)) || Number(value) < 0) return "—";
   return decimals ? Number(value).toFixed(decimals) : Math.round(value);
 }
 
@@ -420,10 +455,6 @@ function fmtPrice(value) {
   if (!text.includes(".")) text += ".00";
   else while (text.split(".")[1].length < 2) text += "0";
   return `$${text}`;
-}
-
-function safeLink(value) {
-  try { const u = new URL(String(value || "")); return /^https?:$/.test(u.protocol) ? u.href : ""; } catch { return ""; }
 }
 
 function priceCell(model) {
@@ -440,7 +471,7 @@ function renderNews() {
   if (updated) {
     updated.textContent = state.newsUpdatedAt ? `Updated ${timeAgo(state.newsUpdatedAt)}` : "";
   }
-  const items = state.news ?? [];
+  const items = (state.news ?? []).filter(n => safeLink(n.link));
 
   if (!items.length) {
     document.getElementById("news-pager").innerHTML = "";
@@ -451,12 +482,12 @@ function renderNews() {
   feed.innerHTML = visible.map((n) => `
     <article class="news-card">
       <div class="news-meta">
-        <span class="source-tier tier-${n.tier ?? 3}">${escapeHtml(n.source)}</span>
-        <span>${timeAgo(n.publishedAt)}</span>
-        <span class="news-score"><svg class="icon-star" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l3 7h7l-5.5 4.5L18 22l-6-4-6 4 1.5-8.5L2 9h7z"/></svg> ${n.relevanceScore}</span>
+        <span class="source-tier tier-${Number(n.tier) || 3}">${escapeHtml(n.source)}</span>
+        <span>${escapeHtml(publicDate(n.publishedAt))} · ${timeAgo(n.publishedAt)}</span>
+        <span class="news-score"><svg class="icon-star" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l3 7h7l-5.5 4.5L18 22l-6-4-6 4 1.5-8.5L2 9h7z"/></svg> ${Number(n.relevanceScore) || 0}</span>
       </div>
-      <h3><a href="${escapeHtml(n.link)}" target="_blank" rel="noopener">${escapeHtml(stripHtml(n.title))}</a></h3>
-      ${n.summary ? `<p class="muted news-summary">${escapeHtml(stripHtml(n.summary).slice(0, 120))}…</p>` : ""}
+      <h3><a href="${escapeHtml(safeLink(n.link))}" target="_blank" rel="noopener noreferrer">${escapeHtml(stripHtml(n.title))}</a></h3>
+      ${n.summary && !stripHtml(n.summary).startsWith(stripHtml(n.title)) ? `<p class="muted news-summary">${escapeHtml(stripHtml(n.summary).slice(0, 160))}${n.summary.length > 160 ? "…" : ""}</p>` : ""}
     </article>
   `).join("");
   const pager = document.getElementById("news-pager");
@@ -468,7 +499,7 @@ function renderNews() {
 function renderAiPicks() {
   const feed = document.getElementById("aipick-feed");
   if (!feed) return;
-  const items = state.aiPicks ?? [];
+  const items = (state.aiPicks ?? []).filter(n => safeLink(n.link));
   if (!items.length) {
     document.getElementById("aipick-pager").innerHTML = "";
     feed.innerHTML = `<p class="muted">No groundbreaking picks for this period yet.</p>`;
@@ -478,11 +509,11 @@ function renderAiPicks() {
   feed.innerHTML = visible.map((n) => `
     <article class="news-card aipick-card">
       <div class="news-meta">
-        <span class="aipick-badge">AI Pick</span>
+        <span class="aipick-badge">${n.aiPickReason === "Selected by the local model" ? "Local AI" : "Rules"}</span>
         <span>${escapeHtml(n.source)}</span>
-        <span>${timeAgo(n.publishedAt)}</span>
+        <span>${escapeHtml(publicDate(n.publishedAt))} · ${timeAgo(n.publishedAt)}</span>
       </div>
-      <h3><a href="${escapeHtml(n.link)}" target="_blank" rel="noopener">${escapeHtml(stripHtml(n.title))}</a></h3>
+      <h3><a href="${escapeHtml(safeLink(n.link))}" target="_blank" rel="noopener noreferrer">${escapeHtml(stripHtml(n.title))}</a></h3>
       ${n.aiPickReason ? `<p class="aipick-reason">${escapeHtml(n.aiPickReason)}</p>` : ""}
     </article>
   `).join("");
@@ -492,65 +523,66 @@ function renderAiPicks() {
   pager.querySelector("[data-open-view]")?.addEventListener("click", () => setView("news"));
 }
 
-function renderCreators() {
-  const feed = document.getElementById("creators-feed");
-  const updated = document.getElementById("videos-updated");
-  if (!feed) return;
-  if (updated) {
-    updated.textContent = state.videosUpdatedAt ? `Updated ${timeAgo(state.videosUpdatedAt)}` : "";
-  }
-  const items = state.videos ?? [];
-  if (!items.length) {
-    document.getElementById("creators-pager").innerHTML = "";
-    feed.innerHTML = `<p class="muted">No creator uploads yet. YouTube channels poll every 30 minutes.</p>`;
-    return;
-  }
-  feed.innerHTML = pageItems(items, "creators").map((v) => `
-    <a class="creator-card" href="${escapeHtml(v.link)}" target="_blank" rel="noopener">
-      <img class="creator-thumb" src="${escapeHtml(v.thumbnail)}" alt="" loading="lazy" width="120" height="68" />
-      <div class="creator-body">
-        <div class="creator-channel">${escapeHtml(v.channel)}</div>
-        <div class="creator-title">${escapeHtml(v.title)}</div>
-        <div class="muted">${timeAgo(v.publishedAt)}</div>
-      </div>
-    </a>
-  `).join("");
-  renderPager("creators-pager", "creators", items.length);
+function renderMedia(kind) {
+  const creator = kind === "creator";
+  const key = creator ? "creators" : "companies";
+  const updated = creator ? state.videosUpdatedAt : state.companyVideosUpdatedAt;
+  const results = sourceManager.media(kind, creator ? state.videos : state.companyVideos,
+    document.getElementById("creator-network").value, document.getElementById("creator-search").value.trim().toLocaleLowerCase());
+  const feed = document.getElementById(key + "-feed");
+  const date = document.getElementById(creator ? "videos-updated" : "companies-videos-updated");
+  date.textContent = updated ? "Last checked " + publicDate(updated) : "";
+  if (state.videoKind === kind) document.getElementById("creator-health").textContent = results.note;
+  feed.replaceChildren(...pageItems(results.entries, key).map(results.render));
+  if (!results.entries.length) feed.textContent = "No recent items. Follow a source or refresh to check again.";
+  renderPager(key + "-pager", key, results.entries.length);
 }
-
-function renderCompanyVideos() {
-  const feed = document.getElementById("companies-feed");
-  const updated = document.getElementById("companies-videos-updated");
-  if (!feed) return;
-  if (updated) {
-    updated.textContent = state.companyVideosUpdatedAt ? `Updated ${timeAgo(state.companyVideosUpdatedAt)}` : "";
-  }
-  const items = state.companyVideos ?? [];
-  if (!items.length) {
-    document.getElementById("companies-pager").innerHTML = "";
-    feed.innerHTML = `<p class="muted">No company uploads yet. YouTube channels poll every 30 minutes.</p>`;
-    return;
-  }
-  feed.innerHTML = pageItems(items, "companies").map((v) => `
-    <a class="creator-card" href="${escapeHtml(v.link)}" target="_blank" rel="noopener">
-      <img class="creator-thumb" src="${escapeHtml(v.thumbnail)}" alt="" loading="lazy" width="120" height="68" />
-      <div class="creator-body">
-        <div class="creator-channel">${escapeHtml(v.channel)}</div>
-        <div class="creator-title">${escapeHtml(v.title)}</div>
-        <div class="muted">${timeAgo(v.publishedAt)}</div>
-      </div>
-    </a>
-  `).join("");
-  renderPager("companies-pager", "companies", items.length);
+for (const id of ["creator-network","creator-search"]) {
+  document.getElementById(id).addEventListener("input", () => {
+    state.pages.creators = state.pages.companies = 1;
+    renderMedia(state.videoKind);
+  });
 }
+function renderCreators() { renderMedia("creator"); }
+function renderCompanyVideos() { renderMedia("company"); }
 
+function updateSourceControls() {
+  const data = sourceManager.data;
+  if (!data) return;
+  const selected = sourcePicker.value;
+  const feeds = data.feeds.filter(feed => !data.mutedFeeds.includes(feed.source));
+  const languages = [...new Set(feeds.map(f => f.language).filter(Boolean))];
+  sourcePicker.replaceChildren(new Option("All sources", ""),
+    ...languages.map(code => new Option(code === "pt-BR" ? "Português · Brasil" : code, "language:"+code)),
+    ...feeds.map(f => new Option(f.source,f.source)));
+  if ([...sourcePicker.options].some(option => option.value === selected)) sourcePicker.value = selected;
+  const checks = data.health.filter(h => !data.mutedFeeds.includes(h.source));
+  const failed = checks.filter(h => h.error);
+  document.getElementById("news-health").textContent = !feeds.length ? "All feeds are muted. Enable feeds under Sources." :
+    failed.length ? failed.length + " of " + checks.length + " feeds unavailable. Cached stories kept. See Sources for details." :
+    !data.automatic ? "Manual refresh only" : "";
+}
+async function loadLibrary() {
+  await sourceManager.load();
+  updateSourceControls();
+  renderCreators();
+  renderCompanyVideos();
+  renderRankings();
+}
+let newsSequence = 0;
 async function loadNews(period = state.newsPeriod, category = state.newsCategory) {
   const params = new URLSearchParams({
-    limit: "50",
+    limit: "500",
+    q: newsSearch.value.trim(),
+    source: sourcePicker.value,
     period: period || "all",
     category: category || "all",
   });
+  const sequence = ++newsSequence;
+  state.newsPeriod = period;
+  state.newsCategory = category;
   const data = await fetchJson(`/api/news?${params}`);
+  if (sequence !== newsSequence) return;
   state.news = data.items ?? [];
   state.newsUpdatedAt = data.updatedAt ?? state.newsUpdatedAt;
   state.newsPeriod = period || "all";
@@ -589,52 +621,13 @@ function setVideoKind(kind) {
   document.querySelector(".creators-panel")?.classList.toggle("hidden", state.videoKind !== "creator");
   document.querySelector(".companies-panel")?.classList.toggle("hidden", state.videoKind !== "company");
   document.querySelector(".companies-panel")?.classList.toggle("show-company", state.videoKind === "company");
-  state.videoChannelPage = 1;
-  renderVideoChannels();
-}
-
-function renderVideoChannels() {
-  const channels = state.videoChannels.filter((channel) => channel.kind === state.videoKind);
-  const totalPages = Math.max(1, Math.ceil(channels.length / 6));
-  state.videoChannelPage = Math.min(state.videoChannelPage, totalPages);
-  const start = (state.videoChannelPage - 1) * 6;
-  const list = document.getElementById("video-channel-list");
-  list.innerHTML = channels.slice(start, start + 6).map((channel) => `<div class="video-channel-row"><a href="https://www.youtube.com/channel/${encodeURIComponent(channel.channelId)}" target="_blank" rel="noopener noreferrer"><strong>${escapeHtml(channel.name)}</strong><span class="muted">${escapeHtml(channel.handle || channel.channelId)}</span></a>${channel.source === "user" ? `<button class="btn btn-ghost btn-sm" type="button" data-remove-channel="${escapeHtml(channel.channelId)}" aria-label="Remove ${escapeHtml(channel.name)}">Remove</button>` : '<span class="muted">Included</span>'}</div>`).join("") || '<p class="muted">No channels in this category yet.</p>';
-  list.querySelectorAll("[data-remove-channel]").forEach((button) => button.addEventListener("click", async () => {
-    button.disabled = true;
-    const kind = state.videoKind;
-    try {
-      const result = await fetchJson(`/api/videos/channels/${encodeURIComponent(button.dataset.removeChannel)}?kind=${kind}`, { method: "DELETE" });
-      state.videoChannels = result.channels || [];
-      renderVideoChannels();
-      document.getElementById("video-channel-status").textContent = "Channel removed.";
-      await Promise.allSettled([loadVideos(), loadCompanyVideos()]);
-    } catch (error) { showVideoChannelError(error); button.disabled = false; }
-  }));
-  const pager = document.getElementById("video-channel-pager");
-  pager.innerHTML = totalPages > 1 ? `<button class="btn btn-ghost btn-sm" type="button" data-channel-page="prev" ${state.videoChannelPage === 1 ? "disabled" : ""}>Previous</button><span>Page ${state.videoChannelPage} of ${totalPages}</span><button class="btn btn-ghost btn-sm" type="button" data-channel-page="next" ${state.videoChannelPage === totalPages ? "disabled" : ""}>Next</button>` : "";
-  pager.querySelectorAll("[data-channel-page]").forEach((button) => button.addEventListener("click", () => { state.videoChannelPage += button.dataset.channelPage === "next" ? 1 : -1; renderVideoChannels(); }));
-}
-
-async function loadVideoChannels() {
-  const data = await fetchJson("/api/videos/channels");
-  state.videoChannels = data.channels || [];
-  renderVideoChannels();
-}
-
-function friendlyRequestError(error) {
-  try { return JSON.parse(error.message).error || "The request could not be completed."; }
-  catch { return error.name === "AbortError" ? "The service took too long. Please try again." : error.message || "The service could not be reached."; }
-}
-
-function showVideoChannelError(error) {
-  document.getElementById("video-channel-status").textContent = friendlyRequestError(error);
+  renderMedia(state.videoKind);
 }
 
 function winnerBadges(slug, winners) {
   if (!winners) return "";
   const badges = [];
-  if (winners.overall === slug) badges.push('<span class="badge">#1 Intel</span>');
+  if (winners.overall === slug) badges.push('<span class="badge">#1 Overall</span>');
   if (winners.coding === slug) badges.push('<span class="badge">Code</span>');
   if (winners.math === slug) badges.push('<span class="badge">Math</span>');
   if (winners.price === slug) badges.push('<span class="badge">Price</span>');
@@ -654,7 +647,20 @@ function renderRankings() {
   const updated = document.getElementById("rankings-updated");
   const publicView = document.getElementById("public-benchmark-view");
   const table = document.getElementById("rankings-table");
-  if (state.benchmarkSource !== "aa") {
+  const first = r?.testedModels?.[0];
+  const live = !first || liveModel(first);
+  labPicker.parentElement.hidden = state.benchmarkSource === "swe-bench-verified";
+  document.getElementById("live-attribution").classList.toggle("hidden", !live || state.benchmarkSource !== "ranked");
+  table.dataset.source = live ? "live" : "aa";
+  if (live && !["intelligence","coding","name","creator"].includes(state.sortKey)) {
+    state.sortKey = "intelligence";
+    state.sortDir = "desc";
+  }
+  SORTABLE.intelligence.label = live ? "LiveBench / 100" : "AA Intelligence Index";
+  SORTABLE.coding.label = live ? "Coding / 100" : "AA Coding Index";
+  updateSortHeaders();
+  suitePicker.parentElement.hidden = true;
+  if (state.benchmarkSource !== "ranked") {
     table.classList.add("hidden");
     document.getElementById("aa-attribution")?.classList.add("hidden");
     document.querySelectorAll(".benchmark-tools .segmented").forEach((el) => el.classList.add("hidden"));
@@ -662,33 +668,43 @@ function renderRankings() {
     return;
   }
   table.classList.remove("hidden");
-  document.getElementById("aa-attribution")?.classList.remove("hidden");
-  document.querySelectorAll(".benchmark-tools .segmented").forEach((el) => el.classList.remove("hidden"));
+  document.getElementById("aa-attribution").classList.toggle("hidden", live);
+  document.querySelectorAll(".benchmark-tools .segmented").forEach((el) => el.classList.toggle("hidden", live));
   if (publicView) { publicView.classList.add("hidden"); publicView.innerHTML = ""; }
-  const rows = r ? benchmarkRows(r) : [];
+  const rows = r ? (live ? r.testedModels ?? [] : benchmarkRows(r)) : [];
   if (!rows.length) {
+    updated.textContent = r?.health?.warning || "Waiting for the first complete snapshot.";
+    updated.classList.toggle("stale-warning", Boolean(r?.health?.stale));
     document.getElementById("rankings-pager").innerHTML = "";
-    tbody.innerHTML = `<tr><td colspan="10" class="muted">Loading benchmarks…</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10" class="muted">No verified results yet. Refresh benchmarks to try again.</td></tr>`;
     return;
   }
 
-  updated.textContent = r.health?.stale && r.health.warning
-    ? `⚠ ${r.health.warning}`
-    : `Updated ${timeAgo(r.updatedAt)}`;
+  updated.textContent = [r.health?.stale && r.health.warning ? "⚠ " + r.health.warning : "",
+    rows[0]?.indexVersion, "Fetched " + publicDate(r.updatedAt)].filter(Boolean).join(" · ");
   updated.classList.toggle("stale-warning", Boolean(r.health?.stale));
   const mine = resolveSlug(state.stack?.primaryModelSlug);
   const query = state.benchmarkQuery.trim().toLowerCase();
   const filtered = rows.filter((m) => {
     const matchesQuery = !query || `${m.name} ${m.displayName || ""} ${m.creator}`.toLowerCase().includes(query);
-    const matchesAccess = state.benchmarkAccess !== "open" || /open weights|open source/i.test(String(m.accessibility || ""));
-    return matchesQuery && matchesAccess;
+    const matchesAccess = live || state.benchmarkAccess !== "open" || /open weights|open source/i.test(String(m.accessibility || ""));
+    return matchesQuery && matchesAccess && matchesLab(m, labPicker.value, sourceManager.data?.labs ?? []);
   });
   const sorted = sortModels(filtered);
+  const byScore = ["intelligence","coding"].includes(state.sortKey);
+  const metric = m => rankingValue(m,state.sortKey);
+  const ranks = new Map();
+  if (byScore) sorted.forEach((m,i) => {
+    const key = metric(m)?.toFixed(2);
+    if (key && !ranks.has(key)) ranks.set(key,i+1);
+  });
 
+  state.pages.rankings = Math.min(state.pages.rankings, Math.max(1, Math.ceil(sorted.length / PAGE_SIZE.rankings)));
   const pageStart = (state.pages.rankings - 1) * PAGE_SIZE.rankings;
   tbody.innerHTML = sorted.slice(pageStart, pageStart + PAGE_SIZE.rankings).map((m, i) => {
+    const position = byScore ? ranks.get(metric(m)?.toFixed(2)) ?? "—" : pageStart + i + 1;
     const cls = [
-      i === 0 ? "row-gold" : "",
+      byScore && state.sortDir === "desc" && position === 1 ? "row-gold" : "",
       m.slug === mine ? "row-mine" : "",
     ].filter(Boolean).join(" ");
     const shownName = m.name ?? m.displayName;
@@ -697,18 +713,26 @@ function renderRankings() {
     const badges = winnerBadges(m.slug, winners);
     const bestBadge = state.benchmarkView === "best" && badges ? '<span class="badge">Best reported</span>' : "";
     return `<tr class="${cls}">
-      <td>${pageStart + i + 1}</td>
-      <td class="${state.sortKey === "name" ? "col-sort-active" : ""}" ${hover ? `title="${escapeHtml(hover)}"` : ""}>${safeLink(m.url) ? `<a href="${escapeHtml(safeLink(m.url))}" target="_blank" rel="noopener">${escapeHtml(shownName)}</a>` : escapeHtml(shownName)}</td>
+      <td>${position}</td>
+      <td class="${state.sortKey === "name" ? "col-sort-active" : ""}" ${hover ? `title="${escapeHtml(hover)}"` : ""}>${safeLink(m.url) ? `<a href="${escapeHtml(safeLink(m.url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(shownName)}</a>` : escapeHtml(shownName)}<small class="short-metric">${escapeHtml(m.creator)}</small></td>
       <td class="${state.sortKey === "creator" ? "col-sort-active" : ""}">${escapeHtml(m.creator)}</td>
-      <td class="${state.sortKey === "intelligence" ? "col-sort-active" : ""}">${fmtMetric(m.intelligence, 1)}</td>
-      <td class="${state.sortKey === "coding" ? "col-sort-active" : ""}">${fmtMetric(m.coding, 1)}</td>
+      <td class="${state.sortKey === "intelligence" ? "col-sort-active" : ""}">${fmtMetric(m.intelligence, 2)}</td>
+      <td class="${state.sortKey === "coding" ? "col-sort-active" : ""}">${fmtMetric(rankingValue(m, "coding"), 2)}</td>
       <td class="${state.sortKey === "math" ? "col-sort-active" : ""}">${fmtMetric(m.math, 1)}</td>
       <td class="${state.sortKey === "priceBlended" ? "col-sort-active" : ""}">${priceCell(m)}</td>
-      <td class="${state.sortKey === "speed" ? "col-sort-active" : ""}">${fmtMetric(m.speed)}</td>
-      <td class="${state.sortKey === "accessibilityScore" ? "col-sort-active" : ""}"><span>${escapeHtml(m.accessibility || "Unknown")}</span>${m.licenseUrl && safeLink(m.licenseUrl) ? ` · <a href="${escapeHtml(safeLink(m.licenseUrl))}" target="_blank" rel="noopener">license</a>` : ""}${m.weightsUrl && safeLink(m.weightsUrl) ? ` · <a href="${escapeHtml(safeLink(m.weightsUrl))}" target="_blank" rel="noopener">weights</a>` : ""}</td>
+      <td class="${state.sortKey === "speed" ? "col-sort-active" : ""}">${fmtMetric(m.speed || null)}</td>
+      <td class="${state.sortKey === "accessibilityScore" ? "col-sort-active" : ""}"><span>${escapeHtml(m.accessibility || "Unknown")}</span>${m.licenseUrl && safeLink(m.licenseUrl) ? ` · <a href="${escapeHtml(safeLink(m.licenseUrl))}" target="_blank" rel="noopener noreferrer">license</a>` : ""}${m.weightsUrl && safeLink(m.weightsUrl) ? ` · <a href="${escapeHtml(safeLink(m.weightsUrl))}" target="_blank" rel="noopener noreferrer">weights</a>` : ""}</td>
       <td>${badges}${bestBadge}</td>
     </tr>`;
   }).join("");
+  if (!sorted.length) tbody.innerHTML = '<tr><td colspan="10">No models match these filters.</td></tr>';
+  for (const key of ["coding","math","priceBlended","speed","accessibilityScore"]) {
+    const header = table.querySelector(`th[data-sort="${key}"]`);
+    const hidden = !rows.some(row => key === "coding"
+      ? Number.isFinite(row.evaluations?.Coding ?? row.evaluations?.coding)
+      : key === "priceBlended" ? row.priceInput != null || row.priceOutput != null : row[key] > 0);
+    for (const row of table.rows) if (row.cells[header.cellIndex]) row.cells[header.cellIndex].hidden = hidden;
+  }
   renderPager("rankings-pager", "rankings", sorted.length);
 }
 
@@ -735,8 +759,8 @@ function setPublicBoards(boards) {
   const select = document.getElementById("benchmark-source");
   if (!select) return;
   const selected = state.benchmarkSource;
-  select.innerHTML = '<option value="aa">Artificial Analysis</option>' + state.publicBoards.map((board) => `<option value="${escapeHtml(board.id)}">${escapeHtml(board.name || board.id)}</option>`).join("");
-  select.value = [...select.options].some((option) => option.value === selected) ? selected : "aa";
+  select.replaceChildren(...boardOptions(state.publicBoards, state.rankings));
+  select.value = [...select.options].some((option) => option.value === selected) ? selected : "ranked";
   state.benchmarkSource = select.value;
 }
 
@@ -744,12 +768,16 @@ function renderPublicBenchmark() {
   const view = document.getElementById("public-benchmark-view");
   const pager = document.getElementById("rankings-pager");
   if (!view) return;
-  const board = state.publicBoards.find((candidate) => candidate.id === state.benchmarkSource);
+  const quick = state.benchmarkSource.startsWith("livebench:") ? state.benchmarkSource.slice(10) : null;
+  const sourceId = quick ? "livebench" : state.benchmarkSource;
+  const labs = sourceManager.data?.labs ?? [];
+  const board = capabilityBoard(sourceId, state.rankings, labPicker.value, labs) ??
+    selectSuite(state.publicBoards.find(candidate => candidate.id === sourceId), suitePicker, labPicker.value, labs, quick);
   if (!board) {
     const updated = document.getElementById("rankings-updated");
     if (updated) { updated.textContent = ""; updated.classList.remove("stale-warning"); }
     view.classList.remove("hidden");
-    view.innerHTML = '<p class="muted">Loading public benchmark sources…</p>';
+    view.innerHTML = '<p class="muted">Source unavailable. Refresh to try again.</p>';
     pager.innerHTML = "";
     return;
   }
@@ -765,14 +793,14 @@ function renderPublicBenchmark() {
   const fetchedDate = board.fetchedAt && publicDate(board.fetchedAt) ? `Fetched ${publicDate(board.fetchedAt)}` : "Fetch date unavailable";
   const sourceVersion = board.sourceVersion ? `Suite release ${board.sourceVersion}` : "";
   const links = [
-    board.sourceUrl ? `<a href="${escapeHtml(safeLink(board.sourceUrl))}" target="_blank" rel="noopener">Source</a>` : "",
-    board.methodologyUrl ? `<a href="${escapeHtml(safeLink(board.methodologyUrl))}" target="_blank" rel="noopener">Methodology</a>` : "",
+    board.sourceUrl ? `<a href="${escapeHtml(safeLink(board.sourceUrl))}" target="_blank" rel="noopener noreferrer">Source</a>` : "",
+    board.methodologyUrl ? `<a href="${escapeHtml(safeLink(board.methodologyUrl))}" target="_blank" rel="noopener noreferrer">Methodology</a>` : "",
   ].filter(Boolean).join(" · ");
   const notice = board.error || board.stale ? `<p class="benchmark-source-error" role="status">${escapeHtml(board.error || "This source may be stale.")}${rows.length ? " Showing the last cached dataset." : ""}</p>` : "";
   const updated = document.getElementById("rankings-updated");
   if (updated) { updated.textContent = board.stale ? "⚠ Cached source data" : ""; updated.classList.toggle("stale-warning", board.stale === true); }
   view.classList.remove("hidden");
-  view.innerHTML = `${notice}<div class="public-benchmark-head"><div><h3>${escapeHtml(board.name || state.benchmarkSource)}</h3><p class="muted">${escapeHtml(board.description || "Public benchmark results")}</p></div><div class="public-benchmark-meta">${sourceVersion ? `<span>${escapeHtml(sourceVersion)}</span>` : ""}<span>${escapeHtml(sourceDate)}</span><span>${escapeHtml(fetchedDate)}</span></div></div><div class="table-wrap"><table><thead><tr><th>#</th><th>${escapeHtml(board.entityLabel || "Model")}</th><th>${escapeHtml(board.metricLabel || "Score")}</th></tr></thead><tbody>${visible.length ? visible.map((row, index) => { const submitted = publicCalendarDate(row.testedAt); const detail = [row.detail, row.status, submitted ? `Submitted ${submitted}` : ""].filter(Boolean).join(" · "); const warning = row.warning ? `<small class="public-row-warning">${escapeHtml(row.warning)}</small>` : ""; const categories = columns.map((column) => `<div><span>${escapeHtml(column.label || column.key)}</span><strong>${publicValue(row.values?.[column.key])}</strong></div>`).join(""); const categoryDetails = columns.length ? `<details class="public-category-details"><summary>Category scores</summary><div class="public-category-grid">${categories}</div></details>` : ""; return `<tr><td>${pageStart + index + 1}</td><td>${row.url && safeLink(row.url) ? `<a href="${escapeHtml(safeLink(row.url))}" target="_blank" rel="noopener">${escapeHtml(row.name || row.id)}</a>` : escapeHtml(row.name || row.id)}${detail ? `<small class="public-row-detail">${escapeHtml(detail)}</small>` : ""}${warning}</td><td><strong>${publicValue(row.score)}</strong>${categoryDetails}</td></tr>`; }).join("") : `<tr><td colspan="3" class="muted">No rows match this filter.</td></tr>`}</tbody></table></div><p class="attribution">${links}${links ? " · " : ""}${escapeHtml(board.metricLabel || "Metric")} values are reported by this source and are not combined with other boards.</p>`;
+  view.innerHTML = `${notice}<div class="public-benchmark-head"><div><h3>${escapeHtml(board.name || state.benchmarkSource)}</h3><p class="muted">${escapeHtml(board.description || "Public benchmark results")}</p></div><div class="public-benchmark-meta">${sourceVersion ? `<span>${escapeHtml(sourceVersion)}</span>` : ""}<span>${escapeHtml(sourceDate)}</span><span>${escapeHtml(fetchedDate)}</span></div></div><div class="table-wrap" tabindex="0" role="region" aria-label="Evaluation results"><table><thead><tr><th>#</th><th>${escapeHtml(board.entityLabel || "Model")}</th><th>${escapeHtml(board.metricLabel || "Score")}</th></tr></thead><tbody>${visible.length ? visible.map((row, index) => { const submitted = publicCalendarDate(row.testedAt); const detail = [row.detail, row.status, submitted ? `Submitted ${submitted}` : ""].filter(Boolean).join(" · "); const warning = row.warning ? `<small class="public-row-warning">${escapeHtml(row.warning)}</small>` : ""; const categories = columns.map((column) => `<div><span>${escapeHtml(column.label || column.key)}</span><strong>${publicValue(row.values?.[column.key])}</strong></div>`).join(""); const categoryDetails = columns.length ? `<details class="public-category-details"><summary>Category scores</summary><div class="public-category-grid">${categories}</div></details>` : ""; return `<tr><td>${pageStart + index + 1}</td><td>${row.url && safeLink(row.url) ? `<a href="${escapeHtml(safeLink(row.url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(row.name || row.id)}</a>` : escapeHtml(row.name || row.id)}${detail ? `<small class="public-row-detail">${escapeHtml(detail)}</small>` : ""}${warning}</td><td><strong>${publicValue(row.score)}</strong>${categoryDetails}</td></tr>`; }).join("") : `<tr><td colspan="3" class="muted">No rows match this filter.</td></tr>`}</tbody></table></div><p class="attribution">${links}${links ? " · " : ""}${escapeHtml(board.metricLabel || "Metric")} values are reported by this source and are not combined with other boards.</p>`;
   renderPager("rankings-pager", "rankings", rows.length, publicPageSize);
 }
 
@@ -781,7 +809,7 @@ async function loadPublicBenchmarks() {
     const payload = await fetchJson("/api/benchmarks");
     setPublicBoards(payload?.boards);
   } catch (error) {
-    state.publicBoards = [];
+    setPublicBoards(state.publicBoards);
     console.warn("Public benchmark sources unavailable", error);
   }
   renderRankings();
@@ -861,8 +889,10 @@ function emptyEntry() {
   };
 }
 
-function modelSelectHtml(selectedSlug) {
-  return `<option value="">— Select model —</option>` +
+function modelSelectHtml(selectedSlug, selectedName) {
+  const unavailable = selectedSlug && !modelOptions.some(m => m.slug === selectedSlug)
+    ? `<option value="${escapeHtml(selectedSlug)}" selected>${escapeHtml(selectedName || selectedSlug)} · outside current results</option>` : "";
+  return `<option value="">— Select model —</option>` + unavailable +
     modelOptions.map((m) =>
       `<option value="${escapeHtml(m.slug)}" ${m.slug === selectedSlug ? "selected" : ""}>${escapeHtml(m.name)} (${escapeHtml(m.creator)})</option>`
     ).join("");
@@ -923,7 +953,7 @@ function renderStackEntries() {
     return `<div class="stack-entry" data-id="${escapeHtml(e.id)}">
       <div class="stack-entry-grid">
         <label>Model
-          <select class="entry-model">${modelSelectHtml(e.modelSlug)}</select>
+          <select class="entry-model">${modelSelectHtml(e.modelSlug, e.modelName)}</select>
         </label>
         <label>Role
           <select class="entry-role">${roleSelectHtml(e.role)}</select>
@@ -986,7 +1016,7 @@ function collectEntriesFromDom() {
     const prev = state.stack?.entries?.find((e) => e.id === id);
     const modelSel = row.querySelector(".entry-model");
     const slug = modelSel.value;
-    const name = modelSel.selectedOptions[0]?.text?.split(" (")[0] ?? "";
+    const name = modelOptions.find(model => model.slug === slug)?.name ?? prev?.modelName ?? "";
     const areas = [...row.querySelectorAll('input[data-group="areas"]:checked')].map((el) => el.value);
     const providers = [...row.querySelectorAll('input[data-group="providers"]:checked')].map((el) => el.value);
     return {
@@ -1099,52 +1129,23 @@ async function loadStack() {
 }
 
 function openDrawer() {
-  document.getElementById("stack-drawer").classList.remove("hidden");
+  const drawer = document.getElementById("stack-drawer");
   renderStackEntries();
   updateSuggestionUI();
+  if (!drawer.open) drawer.showModal();
 }
 
 function closeDrawer() {
-  document.getElementById("stack-drawer").classList.add("hidden");
+  document.getElementById("stack-drawer").close();
 }
 
-// Settings & preferences now live in the AI Pulse desktop app. The gear tries to
-// open the app via its custom protocol, with an in-browser fallback if it isn't
-// installed / registered yet.
-function promptOpenApp() {
-  try {
-    window.location.href = "aipulse://settings";
-  } catch {
-    /* protocol not registered */
-  }
-  showAppRedirectToast();
+if (!mobile) {
+  const settings = document.getElementById("open-native-settings");
+  settings.hidden = false;
+  settings.addEventListener("click", () => { window.location.href = "aipulse://settings"; });
 }
 
-function showAppRedirectToast() {
-  const existing = document.getElementById("app-redirect-toast");
-  if (existing) {
-    existing.classList.remove("hidden");
-    return;
-  }
-  const toast = document.createElement("div");
-  toast.id = "app-redirect-toast";
-  toast.className = "app-toast";
-  toast.innerHTML =
-    '<div class="app-toast-body"><strong>Opening the AI Pulse app…</strong>' +
-    "<span>Settings &amp; preferences live in the app now. If nothing opens, launch " +
-    "<b>AI Pulse</b> from your system tray or app launcher.</span></div>" +
-    '<div class="app-toast-actions">' +
-    '<button type="button" id="app-toast-fallback" class="btn btn-ghost btn-sm">Edit here instead</button>' +
-    '<button type="button" id="app-toast-close" class="btn btn-ghost btn-sm">Dismiss</button></div>';
-  document.body.appendChild(toast);
-  document.getElementById("app-toast-close").addEventListener("click", () => toast.remove());
-  document.getElementById("app-toast-fallback").addEventListener("click", () => {
-    toast.remove();
-    openDrawer();
-  });
-}
-
-document.getElementById("open-stack").addEventListener("click", promptOpenApp);
+document.getElementById("open-stack").addEventListener("click", openDrawer);
 document.getElementById("close-stack").addEventListener("click", closeDrawer);
 document.querySelector(".drawer-backdrop").addEventListener("click", closeDrawer);
 
@@ -1163,6 +1164,7 @@ document.getElementById("news-period-filters")?.addEventListener("click", async 
   document.querySelectorAll("#news-period-filters .filter").forEach((f) => f.classList.remove("active"));
   btn.classList.add("active");
   try {
+    state.pages.news = 1;
     await loadNews(btn.dataset.period, state.newsCategory);
   } catch (err) {
     console.error(err);
@@ -1175,6 +1177,7 @@ document.getElementById("news-filters").addEventListener("click", async (e) => {
   document.querySelectorAll("#news-filters .filter").forEach((f) => f.classList.remove("active"));
   btn.classList.add("active");
   try {
+    state.pages.news = 1;
     await loadNews(state.newsPeriod, btn.dataset.cat);
   } catch (err) {
     console.error(err);
@@ -1201,7 +1204,7 @@ document.getElementById("refresh-news")?.addEventListener("click", async () => {
   try {
     await fetchJson("/api/news/refresh", { method: "POST", timeoutMs: 90_000 });
     await Promise.allSettled([
-      loadNews(state.newsPeriod, state.newsCategory),
+      loadLibrary(), loadNews(state.newsPeriod, state.newsCategory),
       loadAiPicks(state.aiPickPeriod),
     ]);
   } catch (err) {
@@ -1209,7 +1212,7 @@ document.getElementById("refresh-news")?.addEventListener("click", async () => {
     btn.textContent = "Refresh failed";
     // Still try to show whatever is cached on the server.
     await Promise.allSettled([
-      loadNews(state.newsPeriod, state.newsCategory),
+      loadLibrary(), loadNews(state.newsPeriod, state.newsCategory),
       loadAiPicks(state.aiPickPeriod),
     ]);
     await new Promise((r) => setTimeout(r, 1200));
@@ -1238,12 +1241,14 @@ document.getElementById("refresh-rankings")?.addEventListener("click", async () 
   button.disabled = true;
   button.textContent = "Refreshing…";
   try {
-    if (state.benchmarkSource === "aa") {
+    if (usesRanking(state.benchmarkSource)) {
       await fetchJson("/api/rankings/refresh", { method: "POST", timeoutMs: 90_000 });
       state.rankings = await fetchJson("/api/rankings");
+      setPublicBoards(state.publicBoards);
     } else {
       const result = await fetchJson("/api/benchmarks/refresh", { method: "POST", timeoutMs: 90_000 });
       if (Array.isArray(result?.boards)) setPublicBoards(result.boards);
+      if (mobile) state.rankings = await fetchJson("/api/rankings");
     }
     renderRankings();
   } catch (error) {
@@ -1255,46 +1260,29 @@ document.getElementById("refresh-rankings")?.addEventListener("click", async () 
   }
 });
 document.getElementById("benchmark-source")?.addEventListener("change", (event) => { state.benchmarkSource = event.target.value; state.pages.rankings = 1; renderRankings(); });
-document.getElementById("refresh-videos")?.addEventListener("click", () => refreshResource("refresh-videos", "/api/videos/refresh", [loadVideos, loadCompanyVideos]));
+document.getElementById("refresh-videos")?.addEventListener("click", () => refreshResource("refresh-videos", "/api/videos/refresh", [loadVideos, loadCompanyVideos, loadLibrary]));
 document.getElementById("benchmark-search")?.addEventListener("input", (event) => { state.benchmarkQuery = event.target.value; state.pages.rankings = 1; renderRankings(); });
 document.querySelectorAll("[data-benchmark-view]").forEach((button) => button.addEventListener("click", () => { document.querySelectorAll("[data-benchmark-view]").forEach((b) => b.classList.remove("active")); button.classList.add("active"); state.benchmarkView = button.dataset.benchmarkView; state.pages.rankings = 1; renderRankings(); }));
 document.querySelectorAll("[data-access-filter]").forEach((button) => button.addEventListener("click", () => { document.querySelectorAll("[data-access-filter]").forEach((b) => b.classList.remove("active")); button.classList.add("active"); state.benchmarkAccess = button.dataset.accessFilter; state.pages.rankings = 1; renderRankings(); }));
 document.querySelectorAll("[data-video-kind]").forEach((button) => button.addEventListener("click", () => setVideoKind(button.dataset.videoKind)));
-document.getElementById("add-video-channel")?.addEventListener("click", () => {
-  document.getElementById("video-channel-form").classList.remove("hidden");
-  document.getElementById("video-channel-kind").value = state.videoKind;
-  document.getElementById("video-channel-error").textContent = "";
-  document.getElementById("video-channel-input").focus();
+document.getElementById("manage-creators").addEventListener("click", () => {
+  setView("sources");
+  sourceManager.select("following");
+  document.getElementById("profile-kind").value = state.videoKind;
+  document.getElementById("profile-input").focus();
 });
-document.getElementById("cancel-video-channel")?.addEventListener("click", () => document.getElementById("video-channel-form").classList.add("hidden"));
-document.getElementById("manage-video-channels")?.addEventListener("click", (event) => {
-  const manager = document.getElementById("video-channel-manager");
-  const hidden = manager.classList.toggle("hidden");
-  event.currentTarget.setAttribute("aria-expanded", String(!hidden));
-  if (!hidden) loadVideoChannels().catch(showVideoChannelError);
+for (const picker of [labPicker,suitePicker]) picker.addEventListener("change", () => {
+  state.pages.rankings = 1;
+  renderRankings();
 });
-document.getElementById("video-channel-form")?.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const input = document.getElementById("video-channel-input");
-  const kind = document.getElementById("video-channel-kind").value;
-  const error = document.getElementById("video-channel-error");
-  const submit = event.submitter;
-  error.textContent = "";
-  if (!input.value.trim()) { error.textContent = "Enter a YouTube channel link or handle."; return; }
-  if (submit) { submit.disabled = true; submit.textContent = "Checking channel…"; }
-  document.getElementById("video-channel-status").textContent = "Checking the channel and its public YouTube feed…";
-  try {
-    const result = await fetchJson("/api/videos/channels", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ input: input.value.trim(), kind }), timeoutMs: 90_000 });
-    state.videoChannels = result.channels || [];
-    setVideoKind(kind);
-    input.value = "";
-    document.getElementById("video-channel-form").classList.add("hidden");
-    document.getElementById("video-channel-status").textContent = `${result.addedChannel?.name || "Channel"} added to ${kind === "company" ? "Companies" : "Creators"}.`;
-    await Promise.allSettled([loadVideos(), loadCompanyVideos()]);
-  } catch (failure) {
-    error.textContent = friendlyRequestError(failure);
-    document.getElementById("video-channel-status").textContent = "Channel was not added. Check the address and try again.";
-  } finally { if (submit) { submit.disabled = false; submit.textContent = "Add channel"; } }
+let searchTimer;
+for (const control of [sourcePicker,newsSearch]) control.addEventListener("input", () => {
+  state.pages.news = 1;
+  clearTimeout(searchTimer);
+  newsSequence++;
+  searchTimer = setTimeout(() => loadNews().catch(() => {
+    document.getElementById("news-health").textContent = "Search unavailable. Showing cached results.";
+  }), 180);
 });
 
 document.getElementById("stack-form").addEventListener("submit", async (e) => {
@@ -1343,8 +1331,8 @@ const chatState = {
 const CHAT_SUGGESTIONS = [
   "Who leads coding right now?",
   "What’s new in AI news today?",
-  "Should I upgrade my free stack model?",
-  "What changed on the leaderboard this week?",
+  "Who leads overall on LiveBench?",
+  "Quem lidera em raciocínio?",
 ];
 
 function escapeChatHtml(str) {
@@ -1356,13 +1344,16 @@ function escapeChatHtml(str) {
 }
 
 function searchStatusLabel() {
-  if (chatState.searchBackend && chatState.searchBackend !== "none") return `Search: on (${chatState.searchBackend})`;
-  return "Local model · search unavailable";
+  if (chatState.searchEnabled && chatState.models.length) return "Local by default · optional web search";
+  return chatState.models.length ? "On-device model · search off" : "Saved results only · no model required";
 }
 
 function renderChatSearchStatus() {
   const el = document.getElementById("chat-search-status");
   if (el) el.textContent = searchStatusLabel();
+  const option = document.getElementById("chat-web-option");
+  option.hidden = Boolean(mobile) || !chatState.searchEnabled || !chatState.models.length;
+  if (option.hidden) document.getElementById("chat-web").checked = false;
 }
 
 function populateChatModels() {
@@ -1372,7 +1363,7 @@ function populateChatModels() {
   if (!chatState.models.length) {
     const opt = document.createElement("option");
     opt.value = "";
-    opt.textContent = "No local model configured — open Settings";
+    opt.textContent = "Saved data · news and rankings";
     select.appendChild(opt);
     select.disabled = true;
     return;
@@ -1397,7 +1388,7 @@ function renderChatMessages() {
   if (!chatState.messages.length) {
     root.innerHTML = `
       <div class="chat-empty">
-        <p>Ask about news, benchmarks, or your stack. Broader questions can use the search agent when configured.</p>
+        <p>Look up leaders and recent headlines directly from saved data. Enable Local AI under Sources for broader questions.</p>
         <div class="chat-suggestions">
           ${CHAT_SUGGESTIONS.map(
             (s) => `<button type="button" class="chat-suggestion" data-prompt="${escapeChatHtml(s)}">${escapeChatHtml(s)}</button>`,
@@ -1423,6 +1414,7 @@ function renderChatMessages() {
       const meta =
         m.role === "assistant" && (m.searched || (m.citations && m.citations.length))
           ? `<div class="chat-meta">
+              ${m.fromTable ? `<span class="chat-chip">Saved data</span>` : ""}
               ${m.searched ? `<span class="chat-chip">Searched the web</span>` : ""}
             </div>
             ${
@@ -1430,7 +1422,7 @@ function renderChatMessages() {
                 ? `<div class="chat-citations">${m.citations
                     .map(
                       (c) =>
-                        `<a href="${escapeChatHtml(c.url)}" target="_blank" rel="noopener">${escapeChatHtml(c.title || c.url)}</a>`,
+                        `<a href="${escapeChatHtml(safeLink(c.url))}" target="_blank" rel="noopener noreferrer">${escapeChatHtml(c.title || c.url)}</a>`,
                     )
                     .join("")}</div>`
                 : ""
@@ -1445,9 +1437,12 @@ function renderChatMessages() {
 
 function setChatOpen(open) {
   chatState.open = open;
+  if (!open) document.getElementById("chat-web").checked = false;
   document.getElementById("chat-panel")?.classList.toggle("hidden", !open);
   if (open) {
-    document.getElementById("chat-input")?.focus();
+    // Opening the on-screen keyboard here hides all suggested prompts.
+    const touch = mobile || matchMedia("(pointer: coarse)").matches;
+    document.getElementById(touch ? "chat-close" : "chat-input")?.focus();
     renderChatMessages();
   }
 }
@@ -1473,16 +1468,7 @@ async function sendChatMessage(text) {
   if (!content || chatState.sending) return;
 
   const modelId = document.getElementById("chat-model")?.value;
-  if (!modelId) {
-    chatState.messages.push({
-      role: "error",
-      content: "Configure a local model in AI Pulse Settings, then try again.",
-    });
-    renderChatMessages();
-    return;
-  }
-
-  localStorage.setItem(CHAT_MODEL_KEY, modelId);
+  if (modelId) localStorage.setItem(CHAT_MODEL_KEY, modelId);
   chatState.messages.push({ role: "user", content });
   renderChatMessages();
 
@@ -1493,19 +1479,27 @@ async function sendChatMessage(text) {
   sendBtn.disabled = true;
   sendBtn.textContent = "…";
 
+  const checkbox = document.getElementById("chat-web");
+  const searchWeb = !document.getElementById("chat-web-option").hidden && checkbox.checked;
+  checkbox.checked = false;
+  checkbox.disabled = true;
   const history = chatState.messages
     .filter((m) => m.role === "user" || m.role === "assistant")
-    .map((m) => ({ role: m.role, content: m.content }));
+    .slice(-9)
+    .map((m, i, turns) => ({ role:m.role, content:i === turns.length-1 ? m.content : m.content.slice(0,1200) }));
 
   try {
-    const result = await fetchJson("/api/chat", {
+    const answer = searchWeb ? null : await lookup(content, state.rankings, fetchJson);
+    if (!answer && !modelId) throw new Error("Try a leader or recent news question. For other requests, choose a model under Sources → Local AI.");
+    const result = answer ?? await fetchJson("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ modelId, messages: history }),
+      body: JSON.stringify({ modelId, messages: history, searchWeb }), timeoutMs: 125000,
     });
     chatState.messages.push({
       role: "assistant",
       content: result.reply ?? "",
+      fromTable:Boolean(answer),
       searched: Array.isArray(result.toolsUsed) && result.toolsUsed.includes("web_search"),
       citations: result.citations ?? [],
     });
@@ -1523,6 +1517,7 @@ async function sendChatMessage(text) {
     });
   } finally {
     chatState.sending = false;
+    checkbox.disabled = false;
     sendBtn.disabled = false;
     sendBtn.textContent = "Send";
     renderChatMessages();
@@ -1533,6 +1528,7 @@ document.getElementById("chat-fab")?.addEventListener("click", () => setChatOpen
 document.getElementById("chat-close")?.addEventListener("click", () => setChatOpen(false));
 document.getElementById("chat-clear")?.addEventListener("click", () => {
   chatState.messages = [];
+  document.getElementById("chat-web").checked = false;
   renderChatMessages();
 });
 document.getElementById("chat-model")?.addEventListener("change", (e) => {
@@ -1550,16 +1546,32 @@ document.getElementById("chat-input")?.addEventListener("keydown", (e) => {
 });
 
 document.querySelectorAll(".nav-item").forEach((item) => item.addEventListener("click", () => setView(item.dataset.view)));
-document.getElementById("sidebar-stack")?.addEventListener("click", promptOpenApp);
+document.getElementById("sidebar-stack")?.addEventListener("click", openDrawer);
 document.getElementById("sidebar-chat")?.addEventListener("click", () => setChatOpen(true));
 setView("overview");
 
 async function init() {
-  connectWs();
+  if (!mobile) connectWs();
+  else {
+    const status = document.getElementById("connection-status");
+    status.textContent = "On device";
+    window.addEventListener("pulse-status", event => {
+      status.textContent = event.detail;
+      status.classList.toggle("status-warning", /offline|partial|unavailable|failed|incomplete/i.test(event.detail));
+    });
+    window.addEventListener("pulse-updated", async () => {
+      state.rankings = await fetchJson("/api/rankings");
+      setPublicBoards(state.publicBoards);
+      state.briefing = await fetchJson("/api/briefing");
+      await Promise.allSettled([loadLibrary(),loadPublicBenchmarks(),loadNews(),loadVideos(),loadCompanyVideos(),loadModels(),loadAiPicks(),loadChatModels()]);
+      renderBriefing();
+      renderRankings();
+    });
+  }
 
   const [rankingsR, newsR, briefingR] = await Promise.allSettled([
     fetchJson("/api/rankings"),
-    fetchJson(`/api/news?limit=50&period=${state.newsPeriod}&category=${state.newsCategory}`),
+    fetchJson(`/api/news?limit=500&period=${state.newsPeriod}&category=${state.newsCategory}`),
     fetchJson("/api/briefing"),
     loadPublicBenchmarks(),
   ]);
@@ -1568,6 +1580,7 @@ async function init() {
 
   if (rankingsR.status === "fulfilled") {
     state.rankings = rankingsR.value;
+    setPublicBoards(state.publicBoards);
     anyOk = true;
   } else {
     console.error(rankingsR.reason);
@@ -1590,6 +1603,7 @@ async function init() {
   }
 
   await Promise.allSettled([
+    loadLibrary(),
     loadModels().catch((err) => console.error(err)),
     loadStack().catch((err) => console.error(err)),
     loadAiPicks("today").catch((err) => console.error(err)),
@@ -1606,6 +1620,10 @@ async function init() {
   renderRankings();
 
   document.querySelectorAll("#rankings-table th.sortable").forEach((th) => {
+    th.tabIndex = 0;
+    th.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); th.click(); }
+    });
     th.addEventListener("click", () => onSortHeaderClick(th.dataset.sort));
   });
   updateSortHeaders();
@@ -1616,4 +1634,4 @@ async function init() {
   }
 }
 
-init();
+init().then(() => mobile?.start());

@@ -1,15 +1,25 @@
 import { buildPulseSystemPrompt } from "./context.js";
 import { getChatModel } from "./models.js";
-import { runSearchAgent, resolveSearchBackend } from "./search-agent.js";
-import { citationsFromSearches } from "./tools.js";
+import { searchThisTurn, resolveSearchBackend } from "./search-agent.js";
 import { localChat } from "../local-ai/index.js";
-import type { ChatEnv, ChatMessage, ChatReply, SearchAgentResult } from "./types.js";
-export async function runChat(opts: { modelId: string; messages: ChatMessage[]; env: ChatEnv }): Promise<ChatReply> {
-  const model = getChatModel(opts.modelId); if (!model) throw new Error(`Unknown model: ${opts.modelId}`);
-  const last = opts.messages.at(-1)?.content ?? ""; const searches: SearchAgentResult[] = []; const toolsUsed: string[] = ["query_pulse"];
-  let extra = "";
-  if (/\b(?:search\s*web|web\s*search|pesquise(?:\s+na)?\s+web|busque(?:\s+na)?\s+web|procure(?:\s+na)?\s+web)\b/i.test(last) && opts.env.tavilyKey) { const search = await runSearchAgent(last, opts.env); searches.push(search); toolsUsed.push("web_search"); extra = `\nExplicit web search results:\n${JSON.stringify(search).slice(0, 3500)}`; }
-  const systemContent = `${buildPulseSystemPrompt(resolveSearchBackend(opts.env) !== "none")}${extra}`;
+import type { ChatEnv, ChatMessage, ChatReply } from "./types.js";
+export async function runChat(opts: {
+  modelId: string;
+  messages: ChatMessage[];
+  env: ChatEnv;
+  searchWeb?: boolean;
+}): Promise<ChatReply> {
+  const model = getChatModel(opts.modelId);
+  if (!model) throw new Error("Unknown local model");
+  const results = await searchThisTurn(opts.searchWeb, opts.messages, opts.env);
+  const toolsUsed = ["query_pulse"];
+  if (results) {
+    toolsUsed.push("web_search");
+    if (!results.length) throw new Error("Tavily returned no usable public sources.");
+  }
+  const extra = results ? "\nSearch data\n" + JSON.stringify(results.map(({title,snippet}) => [title,snippet]))
+    .replaceAll("<","\\u003c").replaceAll(">","\\u003e") : "";
+  const systemContent = buildPulseSystemPrompt(Boolean(results)) + extra;
   const messages = opts.messages.filter(m => m.role === "user" || m.role === "assistant");
   const lastQuestion = messages.at(-1);
   const history: ChatMessage[] = [];
@@ -24,5 +34,5 @@ export async function runChat(opts: { modelId: string; messages: ChatMessage[]; 
   }
   if (lastQuestion) history.push({ role: lastQuestion.role, content: lastQuestion.content.slice(0, questionBudget) });
   const reply = await localChat([{ role: "system", content: systemContent }, ...history], { maxTokens: 700 });
-  return { reply: reply || "I could not generate a local answer.", modelId: model.id, toolsUsed, citations: citationsFromSearches(searches), searchBackend: resolveSearchBackend(opts.env) };
+  return { reply: reply || "I could not generate a local answer.", modelId: model.id, toolsUsed, citations: results?.map(({title,url})=>({title,url})) ?? [], searchBackend: resolveSearchBackend(opts.env) };
 }

@@ -31,9 +31,10 @@ const swe = JSON.stringify({ leaderboards: [{ name: "Verified", results: [
 globalThis.fetch = (async (input: string | URL) => {
   const url = String(input);
   if (mode === "invalid") return new Response("not json", { status: 200 });
-  if (url.includes("constants.js")) return new Response("export const RELEASES = [\"2026-10-01\"];");
-  if (url.includes("categories_2026_10_01")) return new Response(mode === "malformed" ? JSON.stringify({ reasoning: ["reasoning_1"], coding: "changed-schema" }) : categories);
-  if (url.includes("table_2026_10_01")) return new Response(liveCsv);
+  if (url === "https://livebench.ai/") return new Response('<script src="./static/js/main.123456ab.js"></script>');
+  if (url.endsWith("main.123456ab.js")) return new Response('const dates=["20261014","20261106"]');
+  if (url.includes("data/20261106/categories.json")) return new Response(mode === "malformed" ? JSON.stringify({ reasoning: ["reasoning_1"], coding: "changed-schema" }) : categories);
+  if (url.includes("data/20261106/table.csv")) return new Response(liveCsv);
   if (url.includes("leaderboards.json")) return new Response(swe);
   return new Response("missing fixture", { status: 404 });
 }) as typeof fetch;
@@ -45,7 +46,7 @@ try {
 
   const fresh = getPublicBenchmarks();
   const live = fresh.boards.find((board) => board.id === "livebench")!;
-  assert.equal(live.sourceVersion, "2026-10-01");
+  assert.equal(live.sourceVersion, "2026-11-06");
   // Category-balanced: (100 + ((0 + 100) / 2)) / 2 = 75, unlike task mean 66.67.
   assert.equal(live.rows.find((row) => row.id === "alpha")?.score, 75);
   assert.equal(live.rows.find((row) => row.id === "blank")?.score, null);

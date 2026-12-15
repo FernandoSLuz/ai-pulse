@@ -59,6 +59,7 @@ export class ServerSupervisor extends EventEmitter {
   /** User-initiated stop — do not auto-restart until start() is called again. */
   stop(): void {
     this.userStopped = true;
+    this.healthy = false;
     this.clearRestartTimer();
     this.adopted = false; // we hold no handle to an adopted process; just release it
     this.killChild();
@@ -80,6 +81,7 @@ export class ServerSupervisor extends EventEmitter {
   /** Full shutdown for app quit. */
   async shutdown(): Promise<void> {
     this.userStopped = true;
+    this.healthy = false;
     this.clearRestartTimer();
     if (this.healthTimer) clearInterval(this.healthTimer);
     this.healthTimer = null;
@@ -120,7 +122,9 @@ export class ServerSupervisor extends EventEmitter {
       // If a server already answers on our port (most likely an orphan from a
       // previous ungraceful exit), adopt it instead of spawning a duplicate that
       // would collide on the port and restart-loop forever.
-      if (await this.pingHealth()) {
+      const present = await this.pingHealth();
+      if (this.userStopped) return;
+      if (present) {
         this.adopted = true;
         this.healthy = true;
         this.lastHealthyAt = Date.now();
@@ -187,6 +191,7 @@ export class ServerSupervisor extends EventEmitter {
       });
 
       this.emitStatus();
+      void this.waitForBoot(child);
     } finally {
       this.spawning = false;
     }
@@ -227,6 +232,24 @@ export class ServerSupervisor extends EventEmitter {
     }
   }
 
+  // Show the widget as soon as the child is ready. A cold start is not a
+  // failed heartbeat and must not count towards the restart threshold.
+  private async waitForBoot(child: ChildProcess): Promise<void> {
+    for (const delay of [250, 500, 1000, 2000, 4000]) {
+      await new Promise<void>(resolve => setTimeout(resolve, delay).unref());
+      if (this.child !== child || this.userStopped || this.healthy) return;
+      const ready = await this.pingHealth(child.pid);
+      if (this.child !== child || this.userStopped || this.healthy) return;
+      if (!ready) continue;
+      this.healthy = true;
+      this.lastHealthyAt = Date.now();
+      this.consecutiveHealthFails = 0;
+      this.restarts = 0;
+      this.emitStatus();
+      return;
+    }
+  }
+
   private startHealthMonitor(): void {
     if (this.healthTimer) return;
     this.healthTimer = setInterval(() => void this.checkHealth(), HEALTH_INTERVAL_MS);
@@ -234,7 +257,9 @@ export class ServerSupervisor extends EventEmitter {
 
   private async checkHealth(): Promise<void> {
     if ((!this.child && !this.adopted) || this.userStopped) return;
-    const ok = await this.pingHealth();
+    const watched = this.child;
+    const ok = await this.pingHealth(watched?.pid);
+    if (this.userStopped || watched !== this.child) return;
     if (ok) {
       this.healthy = true;
       this.lastHealthyAt = Date.now();
@@ -261,14 +286,15 @@ export class ServerSupervisor extends EventEmitter {
   }
 
   /** True only when an AI Pulse server (not just any listener) answers on our port. */
-  private async pingHealth(): Promise<boolean> {
+  private async pingHealth(pid?: number): Promise<boolean> {
     try {
       const res = await fetch(`http://127.0.0.1:${this.port}/api/health`, {
-        signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS), redirect:"error",
       });
       if (!res.ok) return false;
-      const body = (await res.json()) as { app?: string };
-      return body.app === "ai-pulse";
+      const body = (await res.json()) as { app?: string; version?: string; pid?: number };
+      return body.app === "ai-pulse" && typeof body.version === "string" &&
+        Number.isInteger(body.pid) && Number(body.pid)>0 && (!pid || body.pid===pid);
     } catch {
       return false;
     }

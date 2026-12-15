@@ -1,5 +1,6 @@
+import { liveModel, indexLabel } from "./shared/measurements.js";
 import { normalizeVariantKey } from "./collapse-variants.js";
-import { clearLatestBriefingUpgrade, getAllModels, getModelBySlug, getMyStack, saveMyStack, getNotifiedRoleGaps, setNotifiedRoleGaps } from "./db.js";
+import { clearLatestBriefingUpgrade, getRankedModels, getModelBySlug, getMyStack, saveMyStack, getNotifiedRoleGaps, setNotifiedRoleGaps } from "./db.js";
 import type {
   ModelRecord,
   MyStackProfile,
@@ -30,24 +31,19 @@ function preferLocalWeightsPool(models: ModelRecord[], prefer: boolean): ModelRe
   return free.length >= 3 ? free : models;
 }
 
-function areaScore(model: ModelRecord, area: StackArea): number {
-  switch (area) {
-    case "coding":
-      return model.coding * 0.7 + model.intelligence * 0.3;
-    case "writing":
-      return model.intelligence * 0.8 + model.coding * 0.2;
-    case "reasoning":
-      return model.intelligence * 0.85 + model.coding * 0.15;
-    case "general":
-    default:
-      return model.intelligence * 0.65 + model.coding * 0.35;
+// Scores from different evaluation protocols cannot be added or averaged.
+export function comparison(areas: StackArea[], model?: ModelRecord) {
+  if (areas.length === 1) {
+    if (areas[0] === "coding") return liveModel(model)
+      ? { key:"Coding", label:"LiveBench Coding / 100" } : { key:"coding", label:"AA Coding Index" };
+    if (areas[0] === "reasoning") return { key:"Reasoning", label:"LiveBench Reasoning / 100" };
   }
+  return { key:"", label:indexLabel(model) };
 }
 
-/** Average quality across all selected areas for this entry. */
-function entryScore(model: ModelRecord, areas: StackArea[]): number {
-  const list = areas.length ? areas : (["coding"] as StackArea[]);
-  return list.reduce((sum, area) => sum + areaScore(model, area), 0) / list.length;
+export function entryScore(model: ModelRecord, areas: StackArea[]): number {
+  const { key } = comparison(areas, model);
+  return key ? model.evaluations?.[key] ?? Number.NaN : model.intelligence;
 }
 
 function toCandidate(
@@ -80,11 +76,13 @@ function recommendForEntry(
   if (!current) return null;
 
   const currentScore = entryScore(current, areas);
+  if (!Number.isFinite(currentScore)) return null;
   // Free-unlimited preference only shapes the Free role (local / custom endpoint in Cursor).
   let pool =
     entry.role === "free"
       ? preferLocalWeightsPool(models, preferFreeUnlimited)
       : models;
+  pool = pool.filter(m => m.indexVersion === current.indexVersion && Number.isFinite(entryScore(m, areas)));
   pool = pool.filter((m) => normalizeVariantKey(m.name) !== normalizeVariantKey(current.name));
 
   if (entry.role === "free") {
@@ -108,7 +106,7 @@ function recommendForEntry(
     best,
     current,
     areas,
-    `Better ${areaLabel} ${roleLabel}: ${current.name} → ${best.name}`,
+    `${areaLabel} · ${roleLabel} · ${comparison(areas, current).label} · ${current.name} (${currentScore.toFixed(1)}) → ${best.name} (${bestScore.toFixed(1)})`,
   );
 }
 
@@ -124,7 +122,7 @@ function pickSotaForRole(
     role === "free"
       ? preferLocalWeightsPool(models, preferFreeUnlimited)
       : models;
-  pool = pool.filter((m) => !excludeSlugs.has(m.slug));
+  pool = pool.filter((m) => !excludeSlugs.has(m.slug) && Number.isFinite(entryScore(m, areas)));
 
   if (role === "free") {
     pool = pool.filter(isFreeOrOpen);
@@ -176,7 +174,7 @@ export function findRoleGaps(
       reason:
         role === "free"
           ? `Free/local option: ${pick.name}. ${hasPublishedWeights(pick) ? "Published weights; check the license and hardware requirements." : "Published API price is $0; provider limits may apply."}`
-          : `Missing ${ROLE_LABELS[role]} — SOTA pick: ${pick.name}`,
+          : `Missing ${ROLE_LABELS[role]} · ${comparison(defaultAreas, pick).label} · ${pick.name}`,
     });
   }
   return gaps;
@@ -276,7 +274,7 @@ export function applyEntrySuggestion(entryId: string): MyStackProfile {
   });
   clearLatestBriefingUpgrade();
   const saved = saveMyStack({ entries });
-  return { ...saved, roleGaps: findRoleGaps(getAllModels(), saved) };
+  return { ...saved, roleGaps: findRoleGaps(getRankedModels(), saved) };
 }
 
 export function dismissEntrySuggestion(entryId: string): MyStackProfile {
@@ -288,7 +286,7 @@ export function dismissEntrySuggestion(entryId: string): MyStackProfile {
   );
   clearLatestBriefingUpgrade();
   const saved = saveMyStack({ entries });
-  return { ...saved, roleGaps: findRoleGaps(getAllModels(), saved) };
+  return { ...saved, roleGaps: findRoleGaps(getRankedModels(), saved) };
 }
 
 /** Legacy: apply first pending suggestion (briefing banner). */
@@ -332,7 +330,7 @@ export function findUpgradeCandidates(
       reason: gap.reason,
     });
   }
-  return out.sort((a, b) => b.score - a.score).slice(0, 5);
+  return out.slice(0, 5);
 }
 
 export function createEmptyEntry(): StackEntry {

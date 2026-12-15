@@ -1,3 +1,5 @@
+import { newsSources } from "./shared/curation.js";
+import { preferences, profiles, sources } from "./sources.js";
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
@@ -192,6 +194,8 @@ function migrateModelColumns(database: Database.Database): void {
   const cols = database.prepare("PRAGMA table_info(models)").all() as { name: string }[];
   const names = new Set(cols.map((c) => c.name));
   const add = (name: string, ddl: string) => { if (!names.has(name)) database.exec(`ALTER TABLE models ADD COLUMN ${ddl}`); };
+  add("evaluations", "evaluations TEXT");
+  add("index_version", "index_version TEXT");
   add("license", "license TEXT");
   add("license_url", "license_url TEXT");
   add("weights_url", "weights_url TEXT");
@@ -249,6 +253,7 @@ function migrateVideoColumns(database: Database.Database): void {
   const add = (name: string, ddl: string) => {
     if (!names.has(name)) database.exec(`ALTER TABLE videos ADD COLUMN ${ddl}`);
   };
+  add("channel_id", "channel_id TEXT");
   add("kind", "kind TEXT DEFAULT 'creator'");
 }
 
@@ -277,9 +282,9 @@ export function upsertModels(models: ModelRecord[]): string[] {
 
   const stmt = database.prepare(`
     INSERT INTO models (slug, name, creator, intelligence, coding, math, price_input, price_output,
-      price_blended, speed, latency, accessibility, accessibility_score, license, license_url, weights_url, price_source_url, fetched_at)
+      price_blended, speed, latency, accessibility, accessibility_score, license, license_url, weights_url, price_source_url, fetched_at, evaluations, index_version)
     VALUES (@slug, @name, @creator, @intelligence, @coding, @math, @priceInput, @priceOutput,
-      @priceBlended, @speed, @latency, @accessibility, @accessibilityScore, @license, @licenseUrl, @weightsUrl, @priceSourceUrl, @fetchedAt)
+      @priceBlended, @speed, @latency, @accessibility, @accessibilityScore, @license, @licenseUrl, @weightsUrl, @priceSourceUrl, @fetchedAt, @evaluations, @indexVersion)
     ON CONFLICT(slug) DO UPDATE SET
       name = excluded.name, creator = excluded.creator, intelligence = excluded.intelligence,
       coding = excluded.coding, math = excluded.math, price_input = excluded.price_input,
@@ -287,13 +292,13 @@ export function upsertModels(models: ModelRecord[]): string[] {
       speed = excluded.speed, latency = excluded.latency, accessibility = excluded.accessibility,
       accessibility_score = excluded.accessibility_score, license = excluded.license,
       license_url = excluded.license_url, weights_url = excluded.weights_url, fetched_at = excluded.fetched_at
-      ,price_source_url = excluded.price_source_url
+      ,price_source_url = excluded.price_source_url, evaluations = excluded.evaluations, index_version = excluded.index_version
   `);
 
   const tx = database.transaction((items: ModelRecord[]) => {
     for (const m of items) {
       if (!existing.has(m.slug)) newSlugs.push(m.slug);
-      stmt.run(m);
+      stmt.run({ ...m, evaluations: JSON.stringify(m.evaluations ?? {}), indexVersion: m.indexVersion ?? null });
     }
   });
   tx(models);
@@ -303,6 +308,13 @@ export function upsertModels(models: ModelRecord[]): string[] {
 export function getAllModels(): ModelRecord[] {
   const rows = getDb().prepare("SELECT * FROM models ORDER BY intelligence DESC").all() as Record<string, unknown>[];
   return rows.map(rowToModel);
+}
+
+/** Pre-2.1 snapshots lack configuration IDs and a comparable index version.
+ * Preserve them for migration, but never present them as current measurements.
+ */
+export function getRankedModels(): ModelRecord[] {
+  return getAllModels().filter(model => model.slug.includes("~") && /^(AA v\d|LiveBench 2\.0 · )/.test(model.indexVersion ?? ""));
 }
 
 /**
@@ -339,6 +351,8 @@ function rowToModel(row: Record<string, unknown>): ModelRecord {
     name: row.name as string,
     creator: (row.creator as string) ?? "",
     intelligence: (row.intelligence as number) ?? 0,
+    indexVersion: (row.index_version as string) ?? null,
+    evaluations: JSON.parse(String(row.evaluations ?? "{}")),
     coding: (row.coding as number) ?? 0,
     math: (row.math as number) ?? 0,
     priceInput: (row.price_input as number | null) ?? null,
@@ -408,18 +422,25 @@ export function upsertNews(items: NewsItem[]): NewsItem[] {
 
 export function getNews(
   limit = 50, category?: string, period?: NewsPeriod, view?: "all" | "ai_pick",
+  source = "", query = "",
 ): NewsItem[] {
   const database = getDb();
   const targetPeriod = period && period !== "all" ? period : "all";
   const since = periodSince(period) ?? new Date(Date.now() - 90 * 86400_000).toISOString();
+  const selected = source ? newsSources(sources().feeds,source) : null;
+  if (selected?.length === 0) return [];
+  const filter = selected ? "AND n.source IN (" + selected.map(() => "?").join(",") + ")" : "";
   const rows = database.prepare(`
     SELECT n.*, p.reason AS pick_reason, p.curated_at AS pick_curated_at
     FROM news n LEFT JOIN news_ai_picks p ON p.news_id = n.id AND p.period = ?
     WHERE julianday(n.published_at) >= julianday(?)
+      ${filter}
       AND julianday(n.published_at) <= julianday('now', '+5 minutes')
       ${view === "ai_pick" ? "AND p.news_id IS NOT NULL" : ""}
     ORDER BY julianday(n.published_at) DESC LIMIT 2000
-  `).all(targetPeriod, since) as Record<string, unknown>[];
+  `).all(targetPeriod, since, ...(selected ?? [])) as Record<string, unknown>[];
+  const needle = query.trim().toLocaleLowerCase();
+  const muted = new Set(preferences().mutedFeeds);
   const items = rows.map((row) => {
     const item = rowToNews(row);
     const scored = scoreRelevance(item.title, item.summary);
@@ -430,9 +451,12 @@ export function getNews(
       aiPickPeriod: row.pick_curated_at == null ? null : targetPeriod,
       aiCuratedAt: row.pick_curated_at == null ? null : String(row.pick_curated_at),
     } as NewsItem;
-  }).filter((item) => normalizeUrl(item.link) && hasAiSubject(item.title, item.summary)
+  }).filter((item) => !muted.has(item.source) && normalizeUrl(item.link) && hasAiSubject(item.title, item.summary)
+    && (!needle || [item.title, item.source, item.summary].join(" ").toLocaleLowerCase().includes(needle))
     && (!category || category === "all" || item.category === category));
-  return dedupeByCredibility(items).slice(0, Math.min(200, Math.max(1, Math.floor(limit) || 50)));
+  const distinct = dedupeByCredibility(items);
+  if (view !== "ai_pick") distinct.sort((a,b) => b.publishedAt.localeCompare(a.publishedAt));
+  return distinct.slice(0, Math.min(500, Math.max(1, Math.floor(limit) || 50)));
 }
 
 export function clearAiPicksForPeriod(period: NewsPeriod): void {
@@ -480,13 +504,14 @@ export function upsertVideos(items: VideoItem[]): VideoItem[] {
   const newItems: VideoItem[] = [];
   const exists = database.prepare("SELECT id FROM videos WHERE id = ?");
   const stmt = database.prepare(`
-    INSERT INTO videos (id, title, link, channel, channel_handle, published_at, thumbnail, kind, fetched_at)
-    VALUES (@id, @title, @link, @channel, @channelHandle, @publishedAt, @thumbnail, @kind, @fetchedAt)
+    INSERT INTO videos (id, title, link, channel, channel_handle, channel_id, published_at, thumbnail, kind, fetched_at)
+    VALUES (@id, @title, @link, @channel, @channelHandle, @channelId, @publishedAt, @thumbnail, @kind, @fetchedAt)
     ON CONFLICT(id) DO UPDATE SET
       title = excluded.title,
       link = excluded.link,
       channel = excluded.channel,
       channel_handle = excluded.channel_handle,
+      channel_id = excluded.channel_id,
       published_at = excluded.published_at,
       thumbnail = excluded.thumbnail,
       kind = excluded.kind,
@@ -496,7 +521,7 @@ export function upsertVideos(items: VideoItem[]): VideoItem[] {
   const tx = database.transaction((videos: VideoItem[]) => {
     for (const v of videos) {
       const isNew = !exists.get(v.id);
-      stmt.run({ ...v, kind: v.kind ?? "creator" });
+      stmt.run({ ...v, channelId:v.channelId ?? null, kind: v.kind ?? "creator" });
       if (isNew) newItems.push(v);
     }
   });
@@ -506,19 +531,21 @@ export function upsertVideos(items: VideoItem[]): VideoItem[] {
 
 export function getVideos(limit = 40, kind: "creator" | "company" | "all" = "creator"): VideoItem[] {
   const database = getDb();
-  const rows =
-    kind === "all"
-      ? (database
-          .prepare("SELECT * FROM videos ORDER BY published_at DESC LIMIT ?")
-          .all(limit) as Record<string, unknown>[])
-      : (database
-          .prepare("SELECT * FROM videos WHERE kind = ? ORDER BY published_at DESC LIMIT ?")
-          .all(kind, limit) as Record<string, unknown>[]);
-  return rows.map((row) => ({
+  const enabled = new Set(profiles().filter(p => !p.muted && p.feed === "youtube").flatMap(p =>
+    [p.kind + ":" + p.channelId, p.kind + ":" + p.handle.replace(/^@/, "").toLowerCase()]));
+  const rows = database.prepare(`SELECT * FROM videos
+    WHERE (? = 'all' OR kind = ?) AND julianday(published_at) BETWEEN julianday('now','-90 days') AND julianday('now','+5 minutes')
+    ORDER BY julianday(published_at) DESC LIMIT 2000`).all(kind, kind) as Record<string, unknown>[];
+  return rows.filter(row => {
+    if (row.channel_id) return enabled.has(row.kind + ":" + row.channel_id);
+    const handle = String(row.channel_handle);
+    return enabled.has(row.kind + ":" + handle) || enabled.has(row.kind + ":" + handle.replace(/^@/, "").toLowerCase());
+  }).slice(0, Math.max(1,Math.min(500,limit))).map((row) => ({
     id: row.id as string,
     title: row.title as string,
     link: row.link as string,
     channel: (row.channel as string) ?? "",
+    channelId: (row.channel_id as string) || undefined,
     channelHandle: (row.channel_handle as string) ?? "",
     publishedAt: (row.published_at as string) ?? "",
     thumbnail: (row.thumbnail as string) ?? "",
@@ -856,10 +883,14 @@ export function getLatestBriefing(): AnalystBriefing | null {
      ORDER BY id DESC LIMIT 1`
   ).get() as Record<string, unknown> | undefined;
   if (!row) return null;
+  const hidden = preferences().mutedFeeds.map(name => " (" + name + ")");
+  const visible = (text: string) => !hidden.some(suffix => text.endsWith(suffix));
+  const headline = String(row.headline);
+  const breaking = (JSON.parse((row.breaking as string) ?? "[]") as string[]).filter(visible);
   return {
     id: row.id as number,
-    headline: row.headline as string,
-    breaking: JSON.parse((row.breaking as string) ?? "[]") as string[],
+    headline: visible(headline) ? headline : breaking.shift() || "Check the latest saved results.",
+    breaking,
     watchList: JSON.parse((row.watch_list as string) ?? "[]") as string[],
     newModels: JSON.parse((row.new_models as string) ?? "[]") as string[],
     yourStack: (row.your_stack as string) ?? "",

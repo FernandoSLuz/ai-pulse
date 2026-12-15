@@ -41,11 +41,21 @@ jobs:
 
       - name: Syntax-check browser JS
         run: |
-          node --check packages/web/app.js
-          node --check packages/widget/renderer/settings.js
+          node tests/check-web.mjs
 
       - name: Data integrity regressions
-        run: npm run smoke
+        run: |
+          npm run smoke
+          node tests/default-source.mjs
+          node tests/bar.mjs
+
+      - name: Exercise dashboard, widget and storage without external network
+        run: npm run test:ui
+        env:
+          PULSE_CHROMIUM: /usr/bin/google-chrome
+
+      - name: Test Android URL policy and model import (no model downloads)
+        run: npm run test:android
 
       - name: Sanity-check the bundled server boots
         run: |
@@ -107,9 +117,10 @@ jobs:
           if [ "$RUNNER_OS" = "macOS" ]; then ELECTRON_BIN="node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"; fi
           if [ "$RUNNER_OS" = "Windows" ]; then ELECTRON_BIN="node_modules/electron/dist/electron.exe"; fi
           ELECTRON_RUN_AS_NODE=1 "$ELECTRON_BIN" -e "if (+process.versions.napi < 10) process.exit(1); new (require('better-sqlite3'))(':memory:').close(); console.log('better-sqlite3 OK', process.versions.electron, process.versions.napi);"
-      - name: Local model setup and inference
+      - name: Local model setup and inference (explicit opt-in only)
+        if: vars.AI_PULSE_TEST_WEIGHTS == 'yes'
         timeout-minutes: 15
-        run: node --import tsx packages/server/scripts/local-ai-smoke.ts
+        run: node --import tsx packages/server/scripts/local-ai-smoke.ts --download
       - name: Package without publishing
         shell: bash
         run: cd packages/widget && ${{ matrix.command }}

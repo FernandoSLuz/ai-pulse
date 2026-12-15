@@ -33,11 +33,13 @@
     <section class="card setup-card" data-settings-pane="local">
       <div class="eyebrow">GET STARTED</div>
       <div class="card-head"><h1>Intelligence, on your computer.</h1>
-        <p class="muted">One download. No AI account, subscription or API key. News and benchmarks still update from the web.</p></div>
+        <p class="muted">Optional CPU model and runtime. No account needed. News and benchmarks still update from the web.</p></div>
       <ol class="setup-steps"><li>Choose a model</li><li>Download &amp; verify</li><li>Ready to use</li></ol>
       <label class="field-label" for="local-profile">Model size</label>
       <select id="local-profile"><option value="auto">Recommended for this computer</option></select>
       <p id="local-hardware" class="muted">Checking your computer…</p>
+      <p id="local-plan" class="muted small"></p>
+      <button type="button" class="btn btn-ghost" id="model-card">Model card and license ↗</button>
       <div class="local-status" role="status" aria-live="polite">
         <strong id="local-status-title">Connecting to the service…</strong>
         <p id="local-status-detail" class="muted">Your personal data stays on this computer during AI processing.</p>
@@ -46,6 +48,7 @@
       </div>
       <div class="setup-actions">
         <button id="local-install" class="btn" disabled>Set up local AI</button>
+        <button id="local-toggle" class="btn btn-ghost hidden">Start installed AI</button>
         <button id="local-cancel" class="btn btn-ghost hidden">Cancel download</button>
         <button id="local-continue" class="btn btn-ghost">Explore without AI</button>
       </div>
@@ -55,7 +58,7 @@
     <section class="card" data-settings-pane="connections" hidden>
       <div class="card-head">
         <h2>Optional connections</h2>
-        <p class="muted">AI runs locally. These optional services add benchmark metrics, web search and a combined X API feed. X profile timelines and YouTube channels work without keys.</p>
+        <p class="muted">Optional services add benchmark metrics and explicit web searches. Manage creators and public feeds in the dashboard.</p>
       </div>
       <div id="keys" class="keys"></div>
     </section>

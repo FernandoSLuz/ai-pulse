@@ -1,3 +1,7 @@
+import os from "node:os";
+import { registerLibrary, refreshSocial } from "./library.js";
+import { MODELS, recommend } from "./shared/models.js";
+import { preferences } from "./sources.js";
 import dotenv from "dotenv";
 import express from "express";
 import cors from "cors";
@@ -9,7 +13,7 @@ import fs from "node:fs";
 
 import {
   getDb,
-  getAllModels,
+  getRankedModels,
   getNews,
   saveMyStack,
   getLatestBriefing,
@@ -26,9 +30,8 @@ import {
   setMeta,
   getMeta,
 } from "./db.js";
-import { fetchArtificialAnalysisModels, LEGACY_DEMO_SLUGS } from "./fetchers/artificial-analysis.js";
-import { fetchAaPublicSiteModels } from "./fetchers/aa-public-site.js";
-import { mergeBenchmarkModels } from "./fetchers/merge-models.js";
+import { fetchArtificialAnalysisModels } from "./fetchers/artificial-analysis.js";
+import { liveModels } from "./shared/measurements.js";
 import { enrichAccessibility } from "./fetchers/huggingface-access.js";
 import { fetchAllNews } from "./fetchers/rss-aggregator.js";
 import { fetchCreatorVideos, fetchCompanyVideos, getConfiguredYouTubeChannels, getVideoFetchHealth } from "./fetchers/youtube-channels.js";
@@ -58,7 +61,7 @@ import type { ChatMessage } from "./chat/types.js";
 import { initTheme, getTheme, reloadTheme, onThemeChange, stopTheme } from "./theme.js";
 import type { ChangeEvent, NewsItem, NewsPeriod, StackRole, WsMessage } from "./types.js";
 import { isNewsPeriod } from "./types.js";
-import { getLocalAIStatus, initializeLocalAI, setupLocalAI, cancelLocalAISetup, stopLocalAI, LOCAL_AI_MODELS, runtimeSpec } from "./local-ai/index.js";
+import { getLocalAIStatus, initializeLocalAI, setupLocalAI, cancelLocalAISetup, stopLocalAI, runtimeSpec } from "./local-ai/index.js";
 import { getPublicBenchmarks, refreshPublicBenchmarks, startPublicBenchmarkPolling, stopPublicBenchmarkPolling } from "./benchmarks/public-sources.js";
 import { registerYouTubeChannelRoutes } from "./youtube/routes.js";
 
@@ -101,15 +104,11 @@ const PORT = Number(process.env.PORT) || 3847;
 // Loopback only by default: the API carries no auth, and on Linux nothing
 // else stands between it and the LAN. Set AI_PULSE_BIND_HOST=0.0.0.0 to expose it.
 const BIND_HOST = process.env.AI_PULSE_BIND_HOST || "127.0.0.1";
-const AA_KEY = process.env.AA_API_KEY;
+const AA_KEY = process.env.AI_PULSE_RANKING_SOURCE === "livebench" ? undefined : process.env.AA_API_KEY;
 const TAVILY_KEY = process.env.TAVILY_API_KEY;
 const AA_POLL = Number(process.env.AA_POLL_INTERVAL_MS) || 7_200_000;
 const RSS_POLL = Number(process.env.RSS_POLL_INTERVAL_MS) || 1_200_000;
 const YT_POLL = Number(process.env.YT_POLL_INTERVAL_MS) || 1_800_000;
-// Below this the fetch is a thin fallback page, not the full leaderboard:
-// pruning against it would wipe models that simply were not in that payload.
-const MIN_MODELS_FOR_PRUNE = 100;
-
 const webRoot = process.env.AI_PULSE_WEB_DIR ?? path.join(__dirname, "..", "..", "web");
 const analystEnv = {};
 const chatEnv = { tavilyKey: TAVILY_KEY };
@@ -126,13 +125,27 @@ app.use(cors({ origin: [...ALLOWED_ORIGINS] }));
 // clients such as curl or the bar widget send no Origin and pass).
 app.use((req, res, next) => {
   const origin = req.headers.origin;
+  if (loopback(BIND_HOST) && !ALLOWED_ORIGINS.has("http://" + req.headers.host)) {
+    res.status(403).json({ error: "unrecognized local host" });
+    return;
+  }
   if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS" && origin && !ALLOWED_ORIGINS.has(origin)) {
     res.status(403).json({ error: "cross-origin request rejected" });
     return;
   }
   next();
 });
-app.use(express.json());
+app.use(express.json({ limit: "64kb" }));
+app.use((_req, res, next) => {
+  res.set("X-Content-Type-Options", "nosniff");
+  res.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  res.set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://127.0.0.1:" + PORT + " ws://localhost:" + PORT + "; frame-src https://www.youtube-nocookie.com https://www.tiktok.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+  next();
+});
+app.use("/shared", express.static(path.join(webRoot, "shared")));
+app.use("/shared", express.static(path.join(__dirname, "..", "dist", "shared")));
+registerLibrary(app);
 
 app.use(express.static(webRoot));
 
@@ -141,7 +154,8 @@ const wss = new WebSocketServer({
   server,
   path: "/ws",
   // Same rule for the socket upgrade: browsers always send Origin on WS.
-  verifyClient: (info: { origin: string }) => !info.origin || ALLOWED_ORIGINS.has(info.origin),
+  verifyClient: ({ origin, req }: { origin: string; req: http.IncomingMessage }) => (!origin || ALLOWED_ORIGINS.has(origin)) &&
+    (!loopback(BIND_HOST) || ALLOWED_ORIGINS.has("http://" + req.headers.host)),
 });
 
 const clients = new Set<WebSocket>();
@@ -159,7 +173,7 @@ wss.on("connection", (ws) => {
   ws.send(
     JSON.stringify({
       type: "status",
-      payload: { connected: true, models: getAllModels().length },
+      payload: { connected: true, models: getRankedModels().length },
     } satisfies WsMessage),
   );
 });
@@ -182,11 +196,18 @@ app.post("/api/theme/reload", (_req, res) => {
 
 function localAIResponse() {
   const local = getLocalAIStatus();
+  const runtime = runtimeSpec(process.platform, process.arch);
   return {
     ...local,
+    state: getMeta("local_ai_paused") === "1" ? "paused" : local.state,
+    installed: Boolean(local.model && local.runtime) || getMeta("local_ai_paused") === "1",
     model: local.model ? { ...local.model, name: local.model.label, bytes: local.model.sizeBytes } : null,
-    profiles: Object.entries(LOCAL_AI_MODELS).map(([id, model]) => ({ id, name: model.label, bytes: model.sizeBytes })),
-    recommendedProfile: local.capability.recommendedProfile,
+    profiles: Object.entries(MODELS)
+      .filter(([id]) => id !== "efficient" || runtime?.version === "b13304")
+      .map(([id, m]) => ({ id, modelId:m.id, name: m.label, bytes: m.sizeBytes, minRam: m.minRamBytes,
+        quantization: m.quantization, license: m.license, source: m.source, usage: m.usage })),
+    runtimeBytes: runtime?.sizeBytes ?? null,
+    recommendedProfile: recommend(local.capability.ramBytes, os.freemem()),
     hardware: {
       memoryGB: Math.round(local.capability.ramBytes / 1024 ** 3),
       cpus: local.capability.cpuCores,
@@ -199,17 +220,38 @@ function localAIResponse() {
 
 app.get("/api/local-ai", (_req, res) => res.json(localAIResponse()));
 app.post("/api/local-ai/setup", (req, res) => {
-  const profile = req.body?.profile;
-  if (profile !== undefined && !["auto", "light", "balanced"].includes(profile)) {
-    res.status(400).json({ error: "Choose auto, light or balanced." });
+  const local = localAIResponse();
+  const profile = req.body?.profile === "auto" ? local.recommendedProfile : req.body?.profile;
+  if (!local.profiles.some(p => p.id === profile) || req.body?.download !== true ||
+      !req.is("application/json") || !loopback(req.socket.remoteAddress)) {
+    res.status(400).json({ error: "Choose a supported model and confirm its download on this device." });
     return;
   }
-  void setupLocalAI({ profile: profile === "auto" ? undefined : profile })
+  setMeta("local_ai_paused", "0");
+  void setupLocalAI({ profile })
     .catch((error) => console.warn("[Local AI] Setup failed:", error.message));
   res.status(202).json(localAIResponse());
 });
 app.post("/api/local-ai/cancel", (_req, res) => {
   cancelLocalAISetup();
+  res.json(localAIResponse());
+});
+function loopback(address?: string) {
+  return ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(address ?? "");
+}
+app.post("/api/local-ai/pause", async (req, res) => {
+  if (!loopback(req.socket.remoteAddress)) return void res.sendStatus(403);
+  try {
+    setMeta("local_ai_paused", "1");
+    cancelLocalAISetup();
+    await stopLocalAI();
+    res.json(localAIResponse());
+  } catch { res.status(503).json({error:"Unable to pause the local model."}); }
+});
+app.post("/api/local-ai/resume", (req, res) => {
+  if (!loopback(req.socket.remoteAddress)) return void res.sendStatus(403);
+  setMeta("local_ai_paused", "0");
+  void initializeLocalAI();
   res.json(localAIResponse());
 });
 registerYouTubeChannelRoutes(app);
@@ -223,7 +265,7 @@ app.get("/api/health", (_req, res) => {
     version: APP_VERSION,
     pid: process.pid,
     port: PORT,
-    models: getAllModels().length,
+    models: getRankedModels().length,
     poll: health,
     analyst: {
       ...analyst,
@@ -239,7 +281,7 @@ app.get("/api/health", (_req, res) => {
 
 app.get("/api/rankings", (_req, res) => {
   try {
-    const models = getAllModels();
+    const models = getRankedModels();
     res.json(buildRankingsSnapshot(models));
   } catch (err) {
     console.error("[API] /api/rankings failed:", err);
@@ -255,6 +297,7 @@ app.post("/api/benchmarks/refresh", async (_req, res) => {
     await refreshPublicBenchmarks();
     const payload = getPublicBenchmarks();
     broadcast({ type: "public_benchmarks", payload });
+    if (!AA_KEY) void runBenchmarkPoll();
     res.json(payload);
   } catch (error) {
     console.warn("[Public Benchmarks] Refresh failed:", (error as Error).message);
@@ -270,7 +313,9 @@ app.get("/api/news", (req, res) => {
     const view = ((req.query.view as string) ?? "all") as "all" | "ai_pick";
     const limit = Number(req.query.limit) || 50;
     res.json({
-      items: getNews(limit, category, period, view),
+      items: getNews(limit, category, period, view,
+        typeof req.query.source === "string" ? req.query.source.slice(0,160) : "",
+        typeof req.query.q === "string" ? req.query.q.slice(0,160) : ""),
       updatedAt: getMeta("news_last_poll"),
       period,
       view,
@@ -333,7 +378,7 @@ app.post("/api/briefing/refresh", async (_req, res) => {
 });
 
 app.get("/api/stack", (_req, res) => {
-  const { profile } = updateStackSuggestion(getAllModels());
+  const { profile } = updateStackSuggestion(getRankedModels());
   res.json(profile);
 });
 
@@ -346,7 +391,7 @@ app.put("/api/stack", (req, res) => {
       }))
     : undefined;
   saveMyStack({ ...body, entries });
-  const { profile } = updateStackSuggestion(getAllModels());
+  const { profile } = updateStackSuggestion(getRankedModels());
   broadcast({ type: "stack", payload: profile });
   res.json(profile);
 });
@@ -396,7 +441,7 @@ app.post("/api/stack/role-gaps/:role/add", (req, res) => {
     res.status(400).json({ error: "Invalid role" });
     return;
   }
-  const updated = addRoleGapToStack(role, getAllModels());
+  const updated = addRoleGapToStack(role, getRankedModels());
   broadcast({ type: "stack", payload: updated });
   res.json(updated);
 });
@@ -407,7 +452,7 @@ app.post("/api/stack/role-gaps/:role/dismiss", (req, res) => {
     res.status(400).json({ error: "Invalid role" });
     return;
   }
-  const updated = dismissRoleGap(role, getAllModels());
+  const updated = dismissRoleGap(role, getRankedModels());
   broadcast({ type: "stack", payload: updated });
   res.json(updated);
 });
@@ -421,7 +466,7 @@ app.put("/api/notifications/prefs", (req, res) => {
 });
 
 app.get("/api/models", (_req, res) => {
-  res.json(getAllModels().map((m) => ({ slug: m.slug, name: m.name, creator: m.creator })));
+  res.json(getRankedModels().map((m) => ({ slug: m.slug, name: m.name, creator: m.creator })));
 });
 
 app.get("/api/chat/models", (_req, res) => {
@@ -474,7 +519,7 @@ app.post("/api/chat", async (req, res) => {
       return;
     }
 
-    const result = await runChat({ modelId, messages, env: chatEnv });
+    const result = await runChat({ modelId, messages, env: chatEnv, searchWeb:req.body?.searchWeb === true });
     res.json(result);
   } catch (err) {
     console.warn("[Chat]", (err as Error).message);
@@ -492,51 +537,48 @@ let lastLeaderChanges: string[] = [];
 async function pollBenchmarks(): Promise<void> {
   console.log("[Poll] Fetching benchmarks...");
   try {
-    const fromApi = await fetchArtificialAnalysisModels(AA_KEY);
-    const fromSite = await fetchAaPublicSiteModels();
-    const raw = mergeBenchmarkModels(fromApi, fromSite);
-    if (raw.length === 0) {
-      console.warn("[Poll] No models returned — keeping previous data; freshness warning may apply");
-      const health = evaluatePollHealth(AA_POLL);
-      if (health.warning) console.warn(`[Poll Health] ${health.warning}`);
-      broadcast({ type: "rankings", payload: buildRankingsSnapshot(getAllModels(), AA_POLL) });
-      return;
+    // One complete evidence source per snapshot. A configured AA API
+    // failure cannot trigger a silent change of scale to LiveBench.
+    let raw;
+    if (AA_KEY) {
+      raw = await fetchArtificialAnalysisModels(AA_KEY);
+    } else {
+      await refreshPublicBenchmarks();
+      const payload = getPublicBenchmarks();
+      broadcast({ type:"public_benchmarks", payload });
+      const board = payload.boards.find(b => b.id === "livebench");
+      if (!board || board.stale || board.error) throw new Error(board?.error || "LiveBench unavailable");
+      raw = liveModels(board);
+      if (getRankedModels()[0]?.fetchedAt === board.fetchedAt && !getMeta("aa_error")) return;
     }
-
-    raw.sort((a, b) => b.intelligence - a.intelligence);
-    // Persist + broadcast first; HF accessibility lookups are slow and must not block readiness.
-    const newSlugs = upsertModels(raw);
-
-    // Rows no source reports anymore must not keep ranking. Slugs still present
-    // in `raw` were just rewritten with live values, so only the leftovers go.
-    const liveSlugs = new Set(raw.map((m) => m.slug));
-    const removedDemo = deleteModelsBySlugs(LEGACY_DEMO_SLUGS.filter((slug) => !liveSlugs.has(slug)));
-    if (removedDemo.length > 0) {
-      console.log(`[Poll] Dropped ${removedDemo.length} legacy demo rows: ${removedDemo.join(", ")}`);
-    }
-    if (raw.length >= MIN_MODELS_FOR_PRUNE) {
-      const obsolete = listModelSlugs().filter((slug) => !liveSlugs.has(slug));
-      const pruned = deleteModelsBySlugs(obsolete).length;
-      if (pruned > 0) {
-        console.log(`[Poll] Pruned ${pruned} models absent from the live feed`);
-      }
-    }
-
-    recordSuccessfulPoll();
-    const snapshot = buildRankingsSnapshot(getAllModels(), AA_POLL);
-    const leaderChanges = detectLeaderChanges(snapshot.winners);
+    const liveSlugs = new Set(raw.map(m => m.slug));
+    const previous = getRankedModels();
+    const baseline = !previous.length || previous[0].indexVersion !== raw[0].indexVersion;
+    const newSlugs = getDb().transaction(() => {
+      const added = upsertModels(raw);
+      deleteModelsBySlugs(listModelSlugs().filter(slug => !liveSlugs.has(slug)));
+      setMeta("aa_error", "");
+      recordSuccessfulPoll();
+      return baseline ? [] : added;
+    })();
+    const snapshot = buildRankingsSnapshot(getRankedModels(), AA_POLL);
+    // A new protocol (or migration to configuration IDs) is a fresh baseline,
+    // not a sudden change of performance or hundreds of new launches.
+    const changes = detectLeaderChanges(snapshot.winners);
+    const leaderChanges = baseline ? [] : changes;
 
     lastNewSlugs = newSlugs;
     lastLeaderChanges = leaderChanges;
 
-    const { profile: stack, newlySuggested, newRoleGaps } = updateStackSuggestion(getAllModels());
+    const { profile: stack, newlySuggested, newRoleGaps } = updateStackSuggestion(getRankedModels());
     broadcast({ type: "rankings", payload: snapshot });
     broadcast({ type: "stack", payload: stack });
 
-    void enrichAccessibility(raw, 40)
+    if (AA_KEY) void enrichAccessibility(raw, 40)
       .then(() => {
+        if (getRankedModels()[0]?.fetchedAt !== raw[0].fetchedAt) return;
         upsertModels(raw);
-        broadcast({ type: "rankings", payload: buildRankingsSnapshot(getAllModels(), AA_POLL) });
+        broadcast({ type: "rankings", payload: buildRankingsSnapshot(getRankedModels(), AA_POLL) });
       })
       .catch((err) => console.warn("[Poll] Accessibility enrichment failed:", (err as Error).message));
 
@@ -569,7 +611,7 @@ async function pollBenchmarks(): Promise<void> {
       notifyFromEvent({ type: "leader_change", details: { changes: leaderChanges } }, snapshot.models);
     }
 
-    if (events.length > 0 || !getLatestBriefing()) {
+    if (baseline || events.length > 0 || !getLatestBriefing()) {
       try {
         await runAnalyst(events[0] ?? { type: "manual", details: {} });
       } catch (err) {
@@ -577,10 +619,12 @@ async function pollBenchmarks(): Promise<void> {
       }
     }
   } catch (err) {
+    setMeta("aa_error", (AA_KEY ? "Artificial Analysis API" : "LiveBench") +
+      " refresh failed. Showing the last complete snapshot if available.");
     console.error("[Poll] Benchmark fetch failed:", err);
     const health = evaluatePollHealth(AA_POLL);
     if (health.warning) console.warn(`[Poll Health] ${health.warning}`);
-    broadcast({ type: "rankings", payload: buildRankingsSnapshot(getAllModels(), AA_POLL) });
+    broadcast({ type: "rankings", payload: buildRankingsSnapshot(getRankedModels(), AA_POLL) });
   }
 }
 
@@ -589,8 +633,10 @@ async function pollNewsCore(): Promise<NewsItem[]> {
 
   newsCoreInFlight = (async () => {
     console.log("[Poll] Fetching RSS...");
-    const { items, feedsOk, feedsFailed } = await fetchAllNews();
-    const newItems = upsertNews(items);
+    const { items, feedsOk, feedsFailed, health } = await fetchAllNews();
+    setMeta("feed_health", JSON.stringify(health));
+    const muted = new Set(preferences().mutedFeeds);
+    const newItems = upsertNews(items.filter(item => !muted.has(item.source)));
 
     // Only bump freshness when at least one feed succeeded; keep prior stamp on total failure.
     if (feedsOk > 0) {
@@ -663,6 +709,7 @@ async function pollVideos(): Promise<void> {
     const [creatorsResult, companiesResult] = await Promise.allSettled([
       fetchCreatorVideos(),
       fetchCompanyVideos(),
+      refreshSocial().then(() => []),
     ]);
 
     if (creatorsResult.status === "rejected") {
@@ -722,7 +769,7 @@ async function pollVideos(): Promise<void> {
 }
 
 async function runAnalyst(trigger: ChangeEvent) {
-  const models = getAllModels();
+  const models = getRankedModels();
   const briefing = await generateBriefing(
     {
       newModelSlugs: lastNewSlugs,
@@ -740,7 +787,7 @@ async function runAnalyst(trigger: ChangeEvent) {
 async function bootstrap(): Promise<void> {
   const removed = clearNewsWithHtml();
   if (removed > 0) console.log(`[News] Cleared ${removed} items with raw HTML`);
-  await Promise.all([runBenchmarkPoll(), pollNews(), runVideoPoll()]);
+  if (preferences().automatic) await Promise.all([runBenchmarkPoll(), pollNews(), runVideoPoll()]);
   if (!getLatestBriefing()) {
     try {
       await runAnalyst({ type: "manual", details: {} });
@@ -792,15 +839,15 @@ app.post("/api/videos/refresh", (_req, res) => {
 
 
 const timers: NodeJS.Timeout[] = [
-  setInterval(runBenchmarkPoll, AA_POLL),
-  setInterval(withPollGuard("news", newsLock, pollNews), RSS_POLL),
-  setInterval(runVideoPoll, YT_POLL),
+  setInterval(() => { if (preferences().automatic) void runBenchmarkPoll(); }, AA_POLL),
+  setInterval(() => { if (preferences().automatic) void withPollGuard("news", newsLock, pollNews)(); }, RSS_POLL),
+  setInterval(() => { if (preferences().automatic) void runVideoPoll(); }, YT_POLL),
   setInterval(() => {
     const health = evaluatePollHealth(AA_POLL);
     if (health.stale) {
       console.warn(`[Poll Health] ${health.warning}`);
       try {
-        broadcast({ type: "rankings", payload: buildRankingsSnapshot(getAllModels(), AA_POLL) });
+        broadcast({ type: "rankings", payload: buildRankingsSnapshot(getRankedModels(), AA_POLL) });
       } catch (err) {
         console.error("[Poll Health] Broadcast failed:", err);
       }
@@ -845,7 +892,7 @@ server.on("error", (err) => {
 
 server.listen(PORT, BIND_HOST, () => {
   console.log(`AI Pulse server v${APP_VERSION} running at http://${BIND_HOST}:${PORT}`);
-  Promise.resolve(initializeLocalAI()).catch((err) => console.warn("[Local AI] Initialization:", err.message));
-  startPublicBenchmarkPolling(() => broadcast({ type: "public_benchmarks", payload: getPublicBenchmarks() }));
+  if (getMeta("local_ai_paused") !== "1") Promise.resolve(initializeLocalAI()).catch((err) => console.warn("[Local AI] Initialization:", err.message));
+  if (AA_KEY) startPublicBenchmarkPolling(() => broadcast({ type: "public_benchmarks", payload: getPublicBenchmarks() }));
   bootstrap().catch((err) => console.error("Bootstrap failed:", err));
 });
