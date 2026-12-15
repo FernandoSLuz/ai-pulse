@@ -1,18 +1,23 @@
 # AI Pulse
 
-**A personal AI news reader, model comparison tool and local assistant for Windows, macOS, Linux and Android.**
+**Follow AI news and creators, then compare models on the same benchmark.** AI Pulse keeps your reading list, results and preferences on your computer or Android device. Start without an account, an API key or a model download.
 
-[![CI](https://github.com/FernandoSLuz/ai-pulse/actions/workflows/ci.yml/badge.svg)](https://github.com/FernandoSLuz/ai-pulse/actions/workflows/ci.yml)
+**[Download the desktop release](https://github.com/FernandoSLuz/ai-pulse/releases/latest)** · [Build for Android](docs/INSTALL.md#android-apk) · [Choose sources](docs/CONFIGURATION.md) · [How scores work](docs/RESEARCH.md)
 
-Start with the news, follow a creator, or compare model configurations on the same evaluation. You can use the briefing, saved data and factual questions without keys or model weights. Optional local generation runs on CPU.
+<a href="https://buymeacoffee.com/fernandosluz"><img src=".github/buy-me-a-coffee.png" alt="Buy Me a Coffee" width="154" align="middle"></a>
 
-<!-- public-repo-support:start -->
-Support this project: [Buy me a coffee](https://www.buymeacoffee.com/fernandosluz).
-<!-- public-repo-support:end -->
+![AI Pulse on desktop lists model scores for one LiveBench evaluation. The Android app shows saved news with the Releases filter selected.](docs/images/desktop-and-android.png)
 
-## Try it
+*Preview of 2.1.0-rc.1.* The desktop view compares configurations from one LiveBench release. Android shows news saved before going offline. Rankings change as sources update.
 
-This tree is **2.1.0-rc.1**. The [published builds](https://github.com/FernandoSLuz/ai-pulse/releases) may be older. See [installation and local builds](docs/INSTALL.md) and the [test record](docs/VERIFICATION.md) before choosing an artifact. Test APKs use disposable certificates. They do not contain weights.
+## Choose a version
+
+- **Windows, macOS and Linux** · Check the [published builds](https://github.com/FernandoSLuz/ai-pulse/releases) for your platform. The 2.0.1 installers predate this preview. To try 2.1.0-rc.1, follow the source instructions below.
+- **Android 9 or later** · Build the [basic or ARM64 test APK](docs/INSTALL.md#android-apk) from this branch. Android runs independently of the desktop. The APKs use temporary test certificates and contain no model weights.
+
+[![CI](https://github.com/FernandoSLuz/ai-pulse/actions/workflows/ci.yml/badge.svg)](https://github.com/FernandoSLuz/ai-pulse/actions/workflows/ci.yml) · [Installation guide](docs/INSTALL.md) · [Tested platforms and limitations](docs/VERIFICATION.md)
+
+## Run the current source
 
 For development use Node 24.15 or newer on the 24.x line, npm and a compatible native SQLite binary.
 
@@ -42,3 +47,7 @@ Open [the local dashboard](http://127.0.0.1:3847). Stop the standalone server be
 Fernando Silva da Luz built AI Pulse with help from coding agents including Claude Code, Cursor and Codex. See [AGENTS.md](AGENTS.md) for repository conventions.
 
 Application code is [MIT licensed](LICENSE). Models, evaluation data, linked articles, embedded media and bundled dependencies have their own terms. No redistribution rights over third-party content are implied.
+
+<!-- public-repo-support:start -->
+Support this project: [Buy me a coffee](https://www.buymeacoffee.com/fernandosluz).
+<!-- public-repo-support:end -->
