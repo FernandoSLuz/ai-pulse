@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WIDGET = ROOT / "packages/widget"
 RELEASE = WIDGET / "release"
 OUT = ROOT / "out"
-VERSION = json.loads((ROOT / "package.json").read_text())["version"]
+VERSION = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
 PREFIX = "AI-Pulse-" + VERSION + "-"
 PLATFORMS = {
     "Linux": ("linux", "linux{}-unpacked", "ai-pulse", "resources/app", "ELF", ("x86-64", "aarch64")),
@@ -48,7 +48,7 @@ def verify(target, arch, archive):
     sqlite = app / "node_modules/better-sqlite3/prebuilds" / f"{platform}-{arch}.node"
     binary(folder / executable, fmt, machine)
     binary(sqlite, fmt, machine)
-    require(json.loads((app / "package.json").read_text())["version"] == VERSION, "Wrong app version")
+    require(json.loads((app / "package.json").read_text(encoding="utf-8"))["version"] == VERSION, "Wrong app version")
     for file in folder.rglob("*"):
         if file.is_symlink():
             require(file.resolve(strict=True).is_relative_to(folder), "Unexpected symlink " + str(file))

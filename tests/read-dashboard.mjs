@@ -1,15 +1,27 @@
 // Optional browser layer for the default-source test. Render the actual API
 // response, and block every external subresource (including media and embeds).
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
 import { join } from "node:path";
 
 export async function readDashboard(url, board, models, offline) {
-  const executablePath = process.env.PULSE_CHROMIUM || {
-    linux: "/usr/bin/chromium",
-    darwin: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    win32: join(process.env.PROGRAMFILES || "C:\\Program Files", "Google/Chrome/Application/chrome.exe"),
-  }[process.platform];
+  const executablePath = process.env.PULSE_CHROMIUM || (
+    process.platform === "linux" ? ["/usr/bin/chromium", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"] :
+    process.platform === "darwin" ? [
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "/Applications/Chromium.app/Contents/MacOS/Chromium",
+      "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+      "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    ] : process.platform === "win32" ? [
+      join(process.env.PROGRAMFILES || "C:\\Program Files", "Google/Chrome/Application/chrome.exe"),
+      join(process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)", "Google/Chrome/Application/chrome.exe"),
+      join(process.env.LOCALAPPDATA || "", "Google/Chrome/Application/chrome.exe"),
+      join(process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)", "Microsoft/Edge/Application/msedge.exe"),
+      join(process.env.PROGRAMFILES || "C:\\Program Files", "Microsoft/Edge/Application/msedge.exe"),
+    ] : []
+  ).find(candidate => candidate && existsSync(candidate));
+  if (!executablePath) throw new Error("Set PULSE_CHROMIUM to the installed Chrome/Chromium executable.");
   const browser = await chromium.launch({ executablePath, headless:true,
     args:["--disable-gpu", "--disable-background-networking"] });
   try {

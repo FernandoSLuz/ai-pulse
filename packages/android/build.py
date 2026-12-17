@@ -19,7 +19,7 @@ ROOT = HERE.parents[1]
 OUT = ROOT / "out"
 CACHE = OUT / "android-cache"
 SDK = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or Path.home() / "Android/sdk")
-VERSION = json.loads((ROOT / "package.json").read_text())["version"]
+VERSION = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
 TAG = "b13304"
 RELEASE = "https://github.com/ggml-org/llama.cpp/releases/download/" + TAG + "/"
 ARM = "llama-" + TAG + "-bin-android-arm64.tar.gz"

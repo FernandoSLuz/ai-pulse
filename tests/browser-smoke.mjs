@@ -2,6 +2,7 @@
 // disposable SQLite database. All public responses are fixtures or blocked.
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
+import {existsSync} from "node:fs";
 import {mkdtemp,rm,access} from "node:fs/promises";
 import {once} from "node:events";
 import {createServer} from "node:net";
@@ -12,9 +13,22 @@ import {setTimeout as pause} from "node:timers/promises";
 import {chromium} from "playwright-core";
 
 const root = fileURLToPath(new URL("../",import.meta.url));
-const executablePath = process.env.PULSE_CHROMIUM || ["linux","darwin","win32"].includes(process.platform) &&
-  ({linux:"/usr/bin/chromium", darwin:"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    win32:join(process.env.PROGRAMFILES || "C:\\Program Files","Google/Chrome/Application/chrome.exe")})[process.platform];
+const executablePath = process.env.PULSE_CHROMIUM || (
+  process.platform === "linux" ? ["/usr/bin/chromium","/usr/bin/google-chrome","/usr/bin/google-chrome-stable"] :
+  process.platform === "darwin" ? [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+  ] : process.platform === "win32" ? [
+    join(process.env.PROGRAMFILES || "C:\\Program Files","Google/Chrome/Application/chrome.exe"),
+    join(process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)","Google/Chrome/Application/chrome.exe"),
+    join(process.env.LOCALAPPDATA || "","Google/Chrome/Application/chrome.exe"),
+    join(process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)","Microsoft/Edge/Application/msedge.exe"),
+    join(process.env.PROGRAMFILES || "C:\\Program Files","Microsoft/Edge/Application/msedge.exe"),
+  ] : []
+).find(candidate => candidate && existsSync(candidate));
+if (!executablePath) throw new Error("Set PULSE_CHROMIUM to the installed Chrome/Chromium executable.");
 await access(executablePath).catch(()=>{throw new Error("Set PULSE_CHROMIUM to the installed Chrome/Chromium executable.")});
 const work = await mkdtemp(join(tmpdir(),"pulse-ui-"));
 const socket = createServer();
@@ -198,12 +212,14 @@ try {
   assert.equal(await p.locator("iframe").count(),0);
   assert.deepEqual(external,[]);
   for(const [provider,origin] of [["YouTube","https://www.youtube-nocookie.com"],["TikTok","https://www.tiktok.com"]]){
+    const embedRequest = p.waitForRequest(req => new URL(req.url()).origin === origin);
     await button(p.locator("#creators-feed"),"Load "+provider+" player");
     const frame = p.locator("#media-player[open] iframe");
     await frame.waitFor();
     assert.equal(new URL(await frame.getAttribute("src")).origin,origin);
     assert.doesNotMatch(await frame.getAttribute("sandbox"),/top-navigation|popups|forms/);
     assert.ok(await p.locator("#player-link").isVisible());
+    await embedRequest;
     await p.click("#close-player");
     await p.locator("iframe").waitFor({state:"detached"});
   }

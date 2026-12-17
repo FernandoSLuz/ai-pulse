@@ -1,13 +1,16 @@
 // Exercise the WebView bundle FROM the two APKs with a synthetic, deny-by-default
 // transport. Native Java tests and a separate device run cover the real bridge.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { chromium } from "playwright-core";
 const version=JSON.parse(readFileSync("package.json","utf8")).version;
+const python = process.env.PYTHON || (process.platform === "win32" ? ["python", "python3"] : ["python3", "python"])
+  .find(cmd => spawnSync(cmd, ["--version"], { stdio: "ignore" }).status === 0) || "python3";
 function assets(abi) {
   const apk="out/AI-Pulse-"+version+"-Android-"+abi+"-test.apk";
-  const data=execFileSync(process.env.PYTHON || "python3", ["-c",
+  const data=execFileSync(python, ["-c",
     "import sys,zipfile,json,base64\nwith zipfile.ZipFile(sys.argv[1]) as z:\n print(json.dumps({'/'+n[7:]:base64.b64encode(z.read(n)).decode() for n in z.namelist() if n.startswith('assets/')}))", apk],
     {encoding:"utf8",maxBuffer:8*1024*1024});
   return Object.fromEntries(Object.entries(JSON.parse(data)).map(([k,v])=>[k,Buffer.from(v,"base64")]));
@@ -46,7 +49,23 @@ function payload(input) {
     '<description><![CDATA[<img src=x onerror="window.__injected=true"> <script>attack()</script> AI summary]]></description>'+
     "</item><item><title>OpenAI fake news</title><pubDate>"+now+"</pubDate><link>javascript:alert(1)</link></item></channel></rss>";
 }
-const browser=await chromium.launch({executablePath:process.env.PULSE_CHROMIUM || "/usr/bin/chromium",args:["--disable-background-networking","--disable-gpu"]});
+const executablePath = process.env.PULSE_CHROMIUM || (
+  process.platform === "linux" ? ["/usr/bin/chromium","/usr/bin/google-chrome","/usr/bin/google-chrome-stable"] :
+  process.platform === "darwin" ? [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+  ] : process.platform === "win32" ? [
+    join(process.env.PROGRAMFILES || "C:\\Program Files","Google/Chrome/Application/chrome.exe"),
+    join(process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)","Google/Chrome/Application/chrome.exe"),
+    join(process.env.LOCALAPPDATA || "","Google/Chrome/Application/chrome.exe"),
+    join(process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)","Microsoft/Edge/Application/msedge.exe"),
+    join(process.env.PROGRAMFILES || "C:\\Program Files","Microsoft/Edge/Application/msedge.exe"),
+  ] : []
+).find(candidate => candidate && existsSync(candidate));
+if (!executablePath) throw new Error("Set PULSE_CHROMIUM to the installed Chrome/Chromium executable.");
+const browser=await chromium.launch({executablePath,args:["--disable-background-networking","--disable-gpu"]});
 try {
   const p=await browser.newPage({viewport:{width:360,height:780},reducedMotion:"reduce",serviceWorkers:"block"});
   p.setDefaultTimeout(7000);
