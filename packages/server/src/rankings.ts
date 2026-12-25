@@ -4,9 +4,7 @@ import type { CategoryWinners, ModelRecord, RankingsSnapshot } from "./types.js"
 import { collapseVariants } from "./collapse-variants.js";
 import { getMeta, setMeta } from "./db.js";
 import { withModelLinks } from "./model-links.js";
-import { evaluatePollHealth, getLastPollAt } from "./poll-health.js";
-
-const DEFAULT_POLL_MS = 7_200_000;
+import { DEFAULT_POLL_INTERVAL_MS, evaluatePollHealth, getLastPollAt } from "./poll-health.js";
 
 export function computeBlendedPrice(input: number, output: number): number {
   return input * 0.75 + output * 0.25;
@@ -14,7 +12,7 @@ export function computeBlendedPrice(input: number, output: number): number {
 
 export function buildRankingsSnapshot(
   models: ModelRecord[],
-  configuredPollMs = Number(process.env.AA_POLL_INTERVAL_MS) || DEFAULT_POLL_MS,
+  configuredPollMs = Number(process.env.AA_POLL_INTERVAL_MS) > 0 && Number.isFinite(Number(process.env.AA_POLL_INTERVAL_MS)) ? Number(process.env.AA_POLL_INTERVAL_MS) : DEFAULT_POLL_INTERVAL_MS,
 ): RankingsSnapshot {
   const sorted = [...models].sort((a, b) => b.intelligence - a.intelligence);
   const collapsed = collapseVariants(sorted);
