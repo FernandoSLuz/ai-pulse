@@ -13,7 +13,7 @@
     "dist:linux": "npm run dist:linux -w @ai-pulse/widget",
     "gate": "npm run build && node tests/check-web.mjs && npm run smoke && node tests/default-source.mjs && node tests/bar.mjs",
     "linux:install": "npm run linux:install -w @ai-pulse/widget",
-    "smoke": "node --import tsx packages/server/scripts/smoke-regressions.ts && node --import tsx packages/server/scripts/news-smoke-regressions.ts && node --import tsx packages/server/scripts/storage-smoke-regressions.ts && node --import tsx packages/server/scripts/public-sources-smoke.ts && node --import tsx packages/server/scripts/youtube-channels-smoke.ts && node --import tsx packages/server/scripts/curation-smoke.ts && node --import tsx packages/server/scripts/poll-health-smoke.ts",
+    "smoke": "node --import tsx packages/server/scripts/smoke-regressions.ts && node --import tsx packages/server/scripts/news-smoke-regressions.ts && node --import tsx packages/server/scripts/storage-smoke-regressions.ts && node --import tsx packages/server/scripts/public-sources-smoke.ts && node --import tsx packages/server/scripts/youtube-channels-smoke.ts && node --import tsx packages/server/scripts/curation-smoke.ts && node --import tsx packages/server/scripts/poll-health-smoke.ts && node --import tsx packages/server/scripts/my-stack-smoke.ts",
     "android": "npm run build -w @ai-pulse/server && python3 packages/android/build.py",
     "android:basic": "npm run android -- --basic",
     "android:verify": "python3 -B packages/android/verify.py",

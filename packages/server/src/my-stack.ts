@@ -116,13 +116,14 @@ function pickSotaForRole(
   areas: StackArea[],
   preferFreeUnlimited: boolean,
   excludeSlugs: Set<string>,
+  excludeVariantKeys: Set<string>,
 ): ModelRecord | null {
   // Only the Free role uses the "wire into Cursor for free" pool.
   let pool =
     role === "free"
       ? preferLocalWeightsPool(models, preferFreeUnlimited)
       : models;
-  pool = pool.filter((m) => !excludeSlugs.has(m.slug) && Number.isFinite(entryScore(m, areas)));
+  pool = pool.filter((m) => !excludeSlugs.has(m.slug) && !excludeVariantKeys.has(normalizeVariantKey(m.name)) && Number.isFinite(entryScore(m, areas)));
 
   if (role === "free") {
     pool = pool.filter(isFreeOrOpen);
@@ -148,6 +149,14 @@ export function findRoleGaps(
   );
   const dismissed = new Set(profile.dismissedRoleGaps ?? []);
   const usedSlugs = new Set(profile.entries.map((e) => e.modelSlug).filter(Boolean));
+  const excludeVariantKeys = new Set(
+    profile.entries
+      .map((e) => e.modelSlug)
+      .filter((slug): slug is string => Boolean(slug))
+      .map((slug) => models.find((m) => m.slug === slug) ?? getModelBySlug(slug))
+      .filter((m): m is ModelRecord => Boolean(m))
+      .map((m) => normalizeVariantKey(m.name)),
+  );
 
   // Infer areas from existing stack (default coding)
   const areasFromStack = [
@@ -159,9 +168,10 @@ export function findRoleGaps(
   for (const role of ALL_ROLES) {
     if (present.has(role) || dismissed.has(role)) continue;
     const preferFree = profile.preferCursorReady !== false;
-    const pick = pickSotaForRole(models, role, defaultAreas, preferFree, usedSlugs);
+    const pick = pickSotaForRole(models, role, defaultAreas, preferFree, usedSlugs, excludeVariantKeys);
     if (!pick) continue;
     usedSlugs.add(pick.slug);
+    excludeVariantKeys.add(normalizeVariantKey(pick.name));
 
     const isFreeWireable = role === "free" && preferFree && hasPublishedWeights(pick);
     const providers = isFreeWireable ? ["Local hosting (check hardware and license)"] : ["Check provider availability"];
