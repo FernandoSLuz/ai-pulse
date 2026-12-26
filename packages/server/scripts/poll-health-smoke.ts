@@ -68,6 +68,8 @@ try {
   }
   const prevEnv = process.env.AA_POLL_INTERVAL_MS;
   process.env.AA_POLL_INTERVAL_MS = "-5000";
+  // buildRankingsSnapshot uses wall-clock time; keep the recorded timestamp fresh relative to now.
+  db.setMeta("last_benchmark_poll_at", new Date().toISOString());
   try {
     const snap = buildRankingsSnapshot([]);
     assert.equal(snap.health.stale, false, "negative AA_POLL_INTERVAL_MS should fall back to default");

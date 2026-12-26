@@ -14,7 +14,13 @@ export function buildRankingsSnapshot(
   models: ModelRecord[],
   configuredPollMs = Number(process.env.AA_POLL_INTERVAL_MS) > 0 && Number.isFinite(Number(process.env.AA_POLL_INTERVAL_MS)) ? Number(process.env.AA_POLL_INTERVAL_MS) : DEFAULT_POLL_INTERVAL_MS,
 ): RankingsSnapshot {
-  const sorted = [...models].sort((a, b) => b.intelligence - a.intelligence);
+  const sorted = [...models].sort((a, b) => {
+    const aFinite = Number.isFinite(a.intelligence);
+    const bFinite = Number.isFinite(b.intelligence);
+    if (aFinite !== bFinite) return aFinite ? -1 : 1;
+    if (aFinite && bFinite && b.intelligence !== a.intelligence) return b.intelligence - a.intelligence;
+    return a.slug.localeCompare(b.slug);
+  });
   const collapsed = collapseVariants(sorted);
   const visible = collapsed.models;
   const health = evaluatePollHealth(configuredPollMs);
@@ -43,12 +49,24 @@ export function detectLeaderChanges(newWinners: CategoryWinners): string[] {
     return [];
   }
 
-  const old = JSON.parse(prev) as CategoryWinners;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(prev);
+  } catch {
+    setMeta("last_winners", JSON.stringify(newWinners));
+    return [];
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    setMeta("last_winners", JSON.stringify(newWinners));
+    return [];
+  }
+
+  const old = parsed as Partial<Record<keyof CategoryWinners, unknown>>;
   const changes: string[] = [];
   const categories: (keyof CategoryWinners)[] = ["overall", "coding", "math", "price", "speed", "accessibility"];
 
   for (const cat of categories) {
-    if (old[cat] && newWinners[cat] && old[cat] !== newWinners[cat]) {
+    if (typeof old[cat] === "string" && old[cat] && newWinners[cat] && old[cat] !== newWinners[cat]) {
       changes.push(`${cat}:${newWinners[cat]}`);
     }
   }
